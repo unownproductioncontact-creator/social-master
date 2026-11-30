@@ -121,6 +121,47 @@ export async function fetchManagedPages(userToken: string): Promise<FacebookPage
     }));
 }
 
+/**
+ * Pages cochées dans la boîte de connexion, lues dans `granular_scopes` du jeton (`debug_token`, avec le
+ * jeton d'app « id|secret » : un simple testeur ne peut pas déboguer son propre jeton). Constaté le
+ * 30/11/2026 (Facebook Login for Business, app Entreprise) : la Page cochée n'apparaît PAS dans
+ * `/me/accounts`, qui revient vide, alors que `/{page-id}?fields=access_token` répond. Liste vide quand
+ * l'accès porte sur « toutes les Pages actuelles et futures » (aucun identifiant n'est alors donné).
+ */
+export async function fetchGrantedPageIds(userToken: string): Promise<string[]> {
+  const { clientId, clientSecret } = getAppCredentials();
+  const json = await graphGet<{ data?: { granular_scopes?: Array<{ scope?: unknown; target_ids?: unknown }> } }>("debug_token", {
+    input_token: userToken,
+    access_token: `${clientId}|${clientSecret}`,
+  });
+  const publish = (json.data?.granular_scopes ?? []).find((s) => s.scope === "pages_manage_posts");
+  if (!Array.isArray(publish?.target_ids)) return [];
+  return [...new Set(publish.target_ids.filter((id) => id != null).map(String))];
+}
+
+/**
+ * Pages lues une à une par leur identifiant avec le jeton utilisateur (jeton de Page compris). Pas de
+ * liste de tâches par cette voie : `canPublishOnPage` laisse tenter, la publication dira si le droit manque.
+ */
+export async function fetchPagesByIds(pageIds: string[], userToken: string): Promise<FacebookPage[]> {
+  const pages: FacebookPage[] = [];
+  for (const pageId of pageIds) {
+    const json = await graphGet<{ id?: unknown; name?: unknown; access_token?: unknown; picture?: { data?: { url?: unknown } } }>(
+      pageId,
+      { fields: "id,name,access_token,picture{url}", access_token: userToken }
+    );
+    if (typeof json.access_token !== "string") continue;
+    pages.push({
+      id: String(json.id ?? pageId),
+      name: typeof json.name === "string" ? json.name : "Page Facebook",
+      accessToken: json.access_token,
+      tasks: [],
+      pictureUrl: typeof json.picture?.data?.url === "string" ? json.picture.data.url : undefined,
+    });
+  }
+  return pages;
+}
+
 /** Droit de publier : tâche CREATE_CONTENT (ou MANAGE). Sans liste de tâches renvoyée, on tente. */
 export function canPublishOnPage(page: Pick<FacebookPage, "tasks">): boolean {
   return page.tasks.length === 0 || page.tasks.includes("CREATE_CONTENT") || page.tasks.includes("MANAGE");

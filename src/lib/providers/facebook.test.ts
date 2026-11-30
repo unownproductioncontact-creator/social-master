@@ -7,8 +7,10 @@ import {
   facebookReelPublishRequested,
   fetchFacebookPermalink,
   fetchFacebookVideoStatus,
+  fetchGrantedPageIds,
   fetchGrantedPermissions,
   fetchManagedPages,
+  fetchPagesByIds,
   finishFacebookReel,
   publishFacebookPhoto,
   publishFacebookPhotos,
@@ -119,6 +121,49 @@ describe("connexion", () => {
     expect(pages.filter(canPublishOnPage).map((p) => p.name)).toEqual(["Pokemoha"]);
     expect(new URL(calls[0].url).searchParams.get("fields")).toBe("id,name,access_token,tasks,picture{url}");
     expect(await fetchGrantedPermissions("user_tok")).toEqual(["pages_manage_posts"]);
+  });
+
+  it("Pages cochées lues dans le jeton (jeton d'app) ; erreur sans le secret", async () => {
+    mockFetch(() =>
+      res({
+        data: {
+          granular_scopes: [
+            { scope: "pages_show_list", target_ids: ["999"] },
+            { scope: "pages_manage_posts", target_ids: ["1403076009555013", 1403076009555013, "42"] },
+          ],
+        },
+      })
+    );
+    expect(await fetchGrantedPageIds("user_tok")).toEqual(["1403076009555013", "42"]);
+    const u = new URL(calls[0].url);
+    expect(u.pathname).toBe("/v25.0/debug_token");
+    expect(u.searchParams.get("input_token")).toBe("user_tok");
+    expect(u.searchParams.get("access_token")).toBe("fb_app|fb_secret");
+
+    // « Toutes les Pages actuelles et futures » : pas d'identifiants.
+    mockFetch(() => res({ data: { granular_scopes: [{ scope: "pages_manage_posts" }] } }));
+    expect(await fetchGrantedPageIds("user_tok")).toEqual([]);
+
+    mockFetch(() => res({ error: { code: 100, message: "bad" } }, 400));
+    const err = await fetchGrantedPageIds("user_tok").catch((e: unknown) => String(e));
+    expect(err).toMatch(/debug_token a échoué \(400\)/);
+    expect(err).not.toMatch(/fb_secret/);
+  });
+
+  it("Pages lues une à une : jeton de Page compris, sans jeton → ignorée", async () => {
+    mockFetch((url) =>
+      url.includes("/1403076009555013?")
+        ? res({ id: "1403076009555013", name: "Pokemoha", access_token: "page_tok", picture: { data: { url: "https://p/1.jpg" } } })
+        : res({ id: "42", name: "Sans droit" })
+    );
+    const pages = await fetchPagesByIds(["1403076009555013", "42"], "user_tok");
+    expect(pages).toEqual([
+      { id: "1403076009555013", name: "Pokemoha", accessToken: "page_tok", tasks: [], pictureUrl: "https://p/1.jpg" },
+    ]);
+    expect(pages.filter(canPublishOnPage)).toHaveLength(1);
+    const u = new URL(calls[0].url);
+    expect(u.searchParams.get("fields")).toBe("id,name,access_token,picture{url}");
+    expect(u.searchParams.get("access_token")).toBe("user_tok");
   });
 });
 

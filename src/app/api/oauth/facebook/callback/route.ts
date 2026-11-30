@@ -7,8 +7,10 @@ import {
   canPublishOnPage,
   exchangeFacebookCode,
   exchangeLongLivedUserToken,
+  fetchGrantedPageIds,
   fetchGrantedPermissions,
   fetchManagedPages,
+  fetchPagesByIds,
 } from "@/lib/providers/facebook";
 import { appUrl } from "@/lib/app-url";
 
@@ -50,8 +52,23 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const pages = (await fetchManagedPages(longLived.access_token)).filter(canPublishOnPage);
+    let pages = (await fetchManagedPages(longLived.access_token)).filter(canPublishOnPage);
+    let grantedPageIds: string[] = [];
     if (pages.length === 0) {
+      // /me/accounts vide (Facebook Login for Business) : Pages cochées lues dans le jeton, puis une à une.
+      grantedPageIds = await fetchGrantedPageIds(longLived.access_token);
+      pages = (await fetchPagesByIds(grantedPageIds, longLived.access_token)).filter(canPublishOnPage);
+    }
+    if (pages.length === 0) {
+      await db.activityLog.create({
+        data: {
+          userId: session.userId,
+          entityType: "SocialAccount",
+          entityId: "facebook",
+          action: "facebook_connect_no_page",
+          detail: { grantedPageIds },
+        },
+      });
       return redirectToConnections(
         "error",
         "Aucune Page Facebook où vous pouvez publier n'a été partagée avec Social Master : pendant la connexion, cochez votre Page."
