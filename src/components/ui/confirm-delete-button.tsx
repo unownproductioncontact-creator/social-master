@@ -32,6 +32,9 @@ export function ConfirmDeleteButton({
   successMessage,
   triggerClassName,
   triggerFullWidth = false,
+  triggerVariant = "ghost",
+  confirmVariant = "destructive",
+  pendingLabel = "Suppression…",
 }: {
   onConfirm: () => Promise<ActionResult>;
   title: string;
@@ -41,6 +44,10 @@ export function ConfirmDeleteButton({
   successMessage?: string;
   triggerClassName?: string;
   triggerFullWidth?: boolean;
+  /** Pour une confirmation qui ne supprime rien (ex. fusion de comptes). */
+  triggerVariant?: "ghost" | "default";
+  confirmVariant?: "destructive" | "default";
+  pendingLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [isPending, startTransition] = useTransition();
@@ -63,7 +70,7 @@ export function ConfirmDeleteButton({
       <DialogTrigger
         render={
           <Button
-            variant="ghost"
+            variant={triggerVariant}
             size="sm"
             className={cn(triggerFullWidth && "w-full", triggerClassName)}
           />
@@ -78,8 +85,8 @@ export function ConfirmDeleteButton({
         </DialogHeader>
         <DialogFooter>
           <DialogClose render={<Button variant="outline" />}>Annuler</DialogClose>
-          <Button variant="destructive" onClick={handleConfirm} disabled={isPending}>
-            {isPending ? "Suppression…" : confirmLabel}
+          <Button variant={confirmVariant} onClick={handleConfirm} disabled={isPending}>
+            {isPending ? pendingLabel : confirmLabel}
           </Button>
         </DialogFooter>
       </DialogContent>

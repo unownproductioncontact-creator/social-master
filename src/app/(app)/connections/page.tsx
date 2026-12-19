@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { SocialAccountCard } from "@/components/connections/social-account-card";
 import { editScopeStatus } from "@/lib/youtube-video-edit";
 import { insightsScopeStatus, type InstagramStatsState } from "@/lib/instagram-stats";
-import { accountsOf } from "@/lib/social-accounts";
+import { accountsOf, tiktokReplacementOf } from "@/lib/social-accounts";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { PageHeader } from "@/components/layout/page-header";
 import { CheckCircle2, AlertTriangle } from "lucide-react";
@@ -103,6 +103,7 @@ export default async function ConnectionsPage({
                     notice={noticeFor(account)}
                     multi={multi}
                     principal={index === 0}
+                    replaced={Boolean(tiktokReplacementOf(accounts, account.id))}
                   />
                 ))
               )}

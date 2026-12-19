@@ -10,6 +10,7 @@ import {
   resolveAccount,
   cleanAccountLabel,
   accountChoicesFrom,
+  tiktokReplacementOf,
 } from "@/lib/social-accounts";
 
 const at = (iso: string) => new Date(iso);
@@ -105,5 +106,29 @@ describe("choix proposés dans le composer", () => {
       ],
       FACEBOOK: [{ id: "fb", name: "Pokemoha" }],
     });
+  });
+});
+
+describe("compte TikTok remplacé par une nouvelle connexion (§45)", () => {
+  const old = { id: "old", platform: "TIKTOK", username: "Pokemoha", label: null as string | null, createdAt: at("2026-07-08T10:00:00Z"), status: "NEEDS_REAUTH" };
+  const current = { ...old, id: "new", label: "Pokemoha", createdAt: at("2026-12-19T11:40:00Z"), status: "ACTIVE" };
+  const story = { ...current, id: "story", username: "Pokemon Story", label: null };
+
+  it("ancien déconnecté + un seul compte actif du même nom, plus récent → proposé", () => {
+    expect(tiktokReplacementOf([story, current, old], "old")?.id).toBe("new");
+  });
+
+  it("jamais dans l'autre sens, ni pour un compte qui marche, ni entre deux noms différents", () => {
+    expect(tiktokReplacementOf([old, current, story], "new")).toBeUndefined();
+    expect(tiktokReplacementOf([{ ...old, status: "ACTIVE" }, current], "old")).toBeUndefined();
+    expect(tiktokReplacementOf([old, story], "old")).toBeUndefined();
+    expect(tiktokReplacementOf([old, { ...current, status: "NEEDS_REAUTH" }], "old")).toBeUndefined();
+    expect(tiktokReplacementOf([old, { ...current, createdAt: at("2026-07-01T10:00:00Z") }], "old")).toBeUndefined();
+  });
+
+  it("ambigu (deux comptes du même nom) ou autre réseau → rien", () => {
+    expect(tiktokReplacementOf([old, current, { ...current, id: "new2" }], "old")).toBeUndefined();
+    const yt = (a: typeof old) => ({ ...a, platform: "YOUTUBE" });
+    expect(tiktokReplacementOf([yt(old), yt(current)], "old")).toBeUndefined();
   });
 });

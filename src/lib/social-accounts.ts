@@ -76,6 +76,26 @@ export function matchAccountRef<T extends AccountLike>(accounts: readonly T[], p
   );
 }
 
+/**
+ * Compte TikTok qui REMPLACE un compte déconnecté (§45). TikTok attribue un autre identifiant (`open_id`) au
+ * même utilisateur quand les clés de l'app changent (Sandbox → Production, 19/12/2026) : la reconnexion crée
+ * alors une 2e ligne et l'ancienne, plus vieille, reste le compte principal sans plus jamais fonctionner.
+ * Le nom TikTok n'étant pas unique, on ne fait que PROPOSER la fusion, et seulement sans ambiguïté : ancien
+ * compte non actif, UN SEUL compte actif du même nom, connecté après lui. undefined sinon.
+ */
+export function tiktokReplacementOf<T extends AccountLike & { status: string }>(
+  accounts: readonly T[],
+  accountId: string
+): T | undefined {
+  const list = accountsOf(accounts, "TIKTOK");
+  const old = list.find((a) => a.id === accountId);
+  if (!old || old.status === "ACTIVE") return undefined;
+  const sameName = list.filter((a) => a.id !== old.id && normalize(a.username) === normalize(old.username));
+  if (sameName.length !== 1) return undefined;
+  const [current] = sameName;
+  return current.status === "ACTIVE" && current.createdAt.getTime() > old.createdAt.getTime() ? current : undefined;
+}
+
 export type AccountChoice = {
   /** Identifiant choisi explicitement (composer) ; null = le principal. */
   accountId?: string | null;

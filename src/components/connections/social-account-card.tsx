@@ -5,7 +5,7 @@ import { ConfirmDeleteButton } from "@/components/ui/confirm-delete-button";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { PlatformChip } from "@/components/ui/platform-chip";
 import { Input } from "@/components/ui/input";
-import { disconnectSocialAccount, renameSocialAccount, verifySocialAccount } from "@/lib/actions/social-accounts";
+import { disconnectSocialAccount, mergeSocialAccount, renameSocialAccount, verifySocialAccount } from "@/lib/actions/social-accounts";
 import type { SocialAccountStatus } from "@/generated/prisma/enums";
 import { cn } from "@/lib/utils";
 
@@ -33,6 +33,7 @@ export function SocialAccountCard({
   notice,
   multi = false,
   principal = false,
+  replaced = false,
 }: {
   platformLabel: string;
   connectUrl: string;
@@ -43,6 +44,8 @@ export function SocialAccountCard({
   multi?: boolean;
   /** Compte principal du réseau (le plus ancien) : utilisé quand un post ne précise pas de compte. */
   principal?: boolean;
+  /** Compte déconnecté qu'une nouvelle connexion du même nom a remplacé (§45) : fusion proposée. */
+  replaced?: boolean;
 }) {
   const platformKey = platformLabel.toUpperCase();
   const needsAction = account ? account.status !== "ACTIVE" || Boolean(notice) : false;
@@ -96,7 +99,7 @@ export function SocialAccountCard({
               <a
                 href={connectUrl}
                 className={cn(
-                  buttonVariants({ variant: needsAction ? "default" : "outline", size: "sm" }),
+                  buttonVariants({ variant: needsAction && !replaced ? "default" : "outline", size: "sm" }),
                   "text-[12.5px]"
                 )}
               >
@@ -132,7 +135,27 @@ export function SocialAccountCard({
               </Button>
             </form>
           )}
-          {needsAction && (
+          {replaced && (
+            <div className="space-y-2 rounded-lg border border-border p-3">
+              <p className="text-[12.5px]">
+                Une nouvelle connexion du même nom remplace ce compte. Fusionnez-les : l’historique est conservé et ce compte
+                refonctionne. Ne le déconnectez pas, son historique serait supprimé.
+              </p>
+              <ConfirmDeleteButton
+                onConfirm={mergeSocialAccount.bind(null, account.id)}
+                title={`Fusionner les deux comptes @${account.username} ?`}
+                description="Les deux doivent être le même compte TikTok. Il n’en restera qu’un, connecté, avec toutes les publications des deux (passées et programmées). Cette opération ne peut pas être annulée."
+                triggerLabel="Fusionner"
+                confirmLabel="Fusionner"
+                pendingLabel="Fusion…"
+                successMessage="Comptes fusionnés."
+                triggerVariant="default"
+                confirmVariant="default"
+                triggerClassName="text-[12.5px]"
+              />
+            </div>
+          )}
+          {needsAction && !replaced && (
             <p className="text-[12.5px] text-muted-foreground">
               Reconnexion sans perte : votre historique de publications est conservé.
             </p>

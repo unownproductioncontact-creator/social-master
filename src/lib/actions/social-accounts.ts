@@ -5,6 +5,7 @@ import { verifySession } from "@/lib/dal";
 import { db } from "@/lib/db";
 import { checkSocialAccountHealth } from "@/lib/social-account-health";
 import { cleanAccountLabel } from "@/lib/social-accounts";
+import { mergeReplacedTikTokAccount } from "@/lib/social-account-merge";
 
 export async function verifySocialAccount(accountId: string): Promise<void> {
   const session = await verifySession();
@@ -59,4 +60,14 @@ export async function renameSocialAccount(accountId: string, formData: FormData)
   });
   revalidatePath("/connections");
   revalidatePath("/composer");
+}
+
+/** Fusionne un compte TikTok déconnecté avec la connexion du même nom qui l'a remplacé (CLAUDE.md §45). */
+export async function mergeSocialAccount(accountId: string): Promise<{ error?: string }> {
+  const session = await verifySession();
+  const { error } = await mergeReplacedTikTokAccount(session.userId, accountId);
+  if (error) return { error };
+  revalidatePath("/connections");
+  revalidatePath("/composer");
+  return {};
 }
