@@ -2,7 +2,7 @@ import "server-only";
 import { db } from "@/lib/db";
 import { decryptToken, encryptToken } from "@/lib/crypto";
 import { appUrl } from "@/lib/app-url";
-import { needsReauth } from "@/lib/errors";
+import { needsReauth, REAUTH_CODES } from "@/lib/errors";
 import { refreshLongLivedToken } from "@/lib/providers/instagram";
 import { classifyAccountError, markNeedsReauth, probeSocialAccount } from "@/lib/social-account-health";
 import { accountFullName, platformName } from "@/lib/social-accounts";
@@ -15,6 +15,8 @@ const DAY_MS = 24 * 3600 * 1000;
 // Instagram exige un jeton âgé d'au moins 24 h : à 25 jours de la fin, il en a déjà 35.
 const IG_REFRESH_THRESHOLD_DAYS = 25;
 const TIKTOK_REFRESH_THRESHOLD_HOURS = 6; // access token = 24h, on rafraîchit plusieurs fois par jour
+// Refus de PUBLIER qu'une lecture ne voit pas : le compte répond, et la prochaine publication échouerait encore.
+const PUBLISH_ONLY_REFUSALS = ["ig_permission", "ig_restricted", "tt_banned", "fb_permission"];
 
 /**
  * Entretien des connexions, chaque jour et à chaque démarrage : renouvelle les jetons qui approchent de leur
@@ -63,6 +65,8 @@ async function retryBrokenAccount(account: SocialAccount): Promise<void> {
   // Jeton arrivé à sa fin : plus rien à essayer, seule une reconnexion répare.
   const deadline = account.platform === "INSTAGRAM" ? account.tokenExpiresAt : account.refreshExpiresAt;
   if (deadline && deadline.getTime() <= Date.now()) return;
+  // Publication refusée : seules une reconnexion, « Vérifier » ou une publication réussie lèvent l'alerte.
+  if (await publishingWasRefused(account)) return;
 
   await probeSocialAccount(account);
   await db.socialAccount.update({ where: { id: account.id }, data: { status: "ACTIVE", lastCheckedAt: new Date() } });
@@ -70,6 +74,26 @@ async function retryBrokenAccount(account: SocialAccount): Promise<void> {
     userId: account.userId,
   });
   if (account.platform === "INSTAGRAM") await maybeRefreshInstagram(account);
+}
+
+/** Le compte est-il « à reconnecter » à cause d'une publication refusée, et non d'un jeton refusé depuis ? */
+async function publishingWasRefused(account: SocialAccount): Promise<boolean> {
+  const refused = await db.postTarget.findFirst({
+    where: { socialAccountId: account.id, status: "FAILED", errorCode: { in: [...REAUTH_CODES] } },
+    orderBy: { updatedAt: "desc" },
+    select: { updatedAt: true, errorCode: true },
+  });
+  if (!refused?.errorCode || !PUBLISH_ONLY_REFUSALS.includes(refused.errorCode)) return false;
+  const prefix = account.platform.toLowerCase();
+  const tokenRefusedSince = await db.activityLog.count({
+    where: {
+      entityType: "SocialAccount",
+      entityId: account.id,
+      action: { in: [`${prefix}_refresh_failed`, `${prefix}_health_check_failed`] },
+      createdAt: { gt: refused.updatedAt },
+    },
+  });
+  return tokenRefusedSince === 0;
 }
 
 async function brokenMessage(account: SocialAccount, message: string): Promise<string> {

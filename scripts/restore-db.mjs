@@ -78,6 +78,22 @@ export async function restoreDatabase(client, dump, schema = "public") {
   }
 }
 
+/**
+ * Publications dont l'heure est passée depuis la sauvegarde : peut-être déjà en ligne, l'app les renverrait
+ * pourtant à son premier passage. Marquées « en cours », elles sont conclues par la réconciliation en échec
+ * « vérifiez avant de republier », sans rien envoyer. Renvoie leur nombre.
+ */
+export async function holdOverduePublications(client, schema = "public") {
+  const of = client.escapeIdentifier(schema);
+  const result = await client.query(
+    `UPDATE ${of}.post_targets t SET status = 'PROCESSING'
+       FROM ${of}.posts p
+      WHERE p.id = t."postId" AND p.status = 'SCHEDULED' AND t.status = 'PENDING'
+        AND t."scheduledAt" <= now() AT TIME ZONE 'UTC'`
+  );
+  return result.rowCount;
+}
+
 await runAsScript(import.meta.url, async () => {
   if (!process.argv[2]) throw new Error("Indiquez le fichier de sauvegarde.");
   const dump = openBackup(readFileSync(process.argv[2]), process.env.BACKUP_PASSPHRASE);
@@ -86,6 +102,8 @@ await runAsScript(import.meta.url, async () => {
   try {
     const written = await restoreDatabase(client, dump);
     console.log(`${written} lignes remises dans ${databaseLabel(process.env.RESTORE_DATABASE_URL)} (sauvegarde du ${dump.createdAt}).`);
+    const held = await holdOverduePublications(client);
+    if (held > 0) console.log(`${held} publications dont l'heure est passée : à vérifier sur chaque réseau, l'app ne les renverra pas.`);
   } finally {
     await client.end();
   }

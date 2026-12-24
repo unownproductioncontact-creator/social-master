@@ -4,7 +4,7 @@ export type ErrorClass = "transient" | "content_rejected" | "account_issue";
 
 // Sous-ensemble des codes "account_issue" qui signifient spécifiquement que le token/la connexion
 // est invalide (par opposition à un quota, qui se résout tout seul sans reconnexion).
-const REAUTH_CODES = new Set([
+export const REAUTH_CODES: ReadonlySet<string> = new Set([
   "ig_token_invalid",
   "ig_restricted",
   "ig_permission",

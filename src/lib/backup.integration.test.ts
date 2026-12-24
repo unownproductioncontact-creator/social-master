@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { db } from "@/lib/db";
 import { dumpDatabase } from "../../scripts/backup-db.mjs";
-import { restoreDatabase } from "../../scripts/restore-db.mjs";
+import { holdOverduePublications, restoreDatabase } from "../../scripts/restore-db.mjs";
 import { openBackup, sealBackup } from "../../scripts/lib/backup-file.mjs";
 import { connect } from "../../scripts/lib/pg.mjs";
 
@@ -18,6 +18,7 @@ const root = path.resolve(__dirname, "../..");
 let client: Awaited<ReturnType<typeof connect>>;
 let userId: string;
 let folder: string;
+let scheduledPostId: string;
 
 type Dump = Awaited<ReturnType<typeof dumpDatabase>>;
 /**
@@ -65,6 +66,20 @@ beforeAll(async () => {
       },
     },
   });
+  const target = { socialAccountId: user.socialAccounts[0].id, platform: "INSTAGRAM", contentType: "REEL" } as const;
+  const scheduled = await db.post.create({
+    data: {
+      userId,
+      status: "SCHEDULED",
+      postTargets: {
+        create: [
+          { ...target, scheduledAt: new Date(Date.now() - 60_000) },
+          { ...target, scheduledAt: new Date(Date.now() + 60 * 60_000) },
+        ],
+      },
+    },
+  });
+  scheduledPostId = scheduled.id;
   client = await connect(process.env.DATABASE_URL, "DATABASE_URL");
   await client.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
   const url = new URL(process.env.DATABASE_URL!);
@@ -108,6 +123,19 @@ describe("sauvegarde de la base", () => {
     await expect(restoreDatabase(client, dump, SCHEMA)).rejects.toThrow();
     const { rows } = await client.query(`SELECT count(*) AS n FROM ${SCHEMA}.users`);
     expect(rows[0].n).toBe("0");
+  });
+
+  it("publication dont l'heure est passée : jamais renvoyée d'office ; à venir : intacte", async () => {
+    const dump = await dumpDatabase(client);
+    await client.query(`TRUNCATE ${dump.tables.map((t) => `${SCHEMA}.${t.name}`).join(", ")}`);
+    await restoreDatabase(client, dump, SCHEMA);
+    expect(await holdOverduePublications(client, SCHEMA)).toBeGreaterThan(0);
+    const { rows } = await client.query(
+      `SELECT status FROM ${SCHEMA}.post_targets WHERE "postId" = $1 ORDER BY "scheduledAt"`,
+      [scheduledPostId]
+    );
+    // PROCESSING et non PENDING : la réconciliation conclut « vérifiez avant de republier » au lieu d'envoyer.
+    expect(rows.map((r) => r.status)).toEqual(["PROCESSING", "PENDING"]);
   });
 
   it("fichier illisible sans la phrase de passe, ou modifié", async () => {

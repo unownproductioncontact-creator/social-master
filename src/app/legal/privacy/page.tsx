@@ -53,9 +53,9 @@ export default function PrivacyPage() {
           comprendre un échec.
         </li>
         <li>
-          <strong>Navigateur</strong> : un seul cookie, indispensable pour rester connecté (30 jours). Vos derniers
-          hashtags et horaires sont gardés dans votre navigateur, pas sur nos serveurs. Il n’y a ni publicité ni outil
-          de mesure d’audience.
+          <strong>Navigateur</strong> : un cookie indispensable pour rester connecté (30 jours) et, le temps de relier un
+          réseau, un cookie de sécurité (10 minutes). Vos derniers hashtags et horaires sont gardés dans votre
+          navigateur, pas sur nos serveurs. Il n’y a ni publicité ni outil de mesure d’audience.
         </li>
       </ul>
 

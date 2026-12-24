@@ -53,7 +53,7 @@ describe("prepareYouTubeThumbnail", () => {
     expect(prepared.data.length).toBeLessThanOrEqual(800_000);
     const meta = await sharp(prepared.data).metadata();
     expect([meta.width, meta.height]).toEqual([1080, 1920]);
-  });
+  }, 120_000); // une douzaine de compressions : ~13 s sur un Mac récent, plus de 20 s sur une machine lente
 
   it("fichier qui n'est pas une image : erreur explicite, jamais retentée", async () => {
     await expect(prepareYouTubeThumbnail(Buffer.from("pas une image"), "image/jpeg")).rejects.toBeInstanceOf(ThumbnailImageError);
