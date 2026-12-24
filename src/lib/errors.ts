@@ -99,6 +99,10 @@ export function classifyPublishError(platform: string | undefined, err: unknown,
       ? { errorClass: "transient", code: "publish_unverified", message: "Envoi pas encore confirmé : nouvelle vérification en cours, sans republier." }
       : { errorClass: "content_rejected", code: CHECK_BEFORE_RETRY, message: checkBeforeRetryMessage(platform ?? "") };
   }
+  // Vidéo acceptée par Facebook, plus aucune vérification à venir : elle va sortir, ce n'est pas un échec ordinaire.
+  if (err instanceof FacebookStillProcessingError && isLastAttempt) {
+    return { errorClass: "content_rejected", code: CHECK_BEFORE_RETRY, message: checkBeforeRetryMessage("FACEBOOK") };
+  }
   if (platform === "TIKTOK") return classifyTikTokError(err);
   if (platform === "YOUTUBE") return classifyYouTubeError(err);
   if (platform === "FACEBOOK") return classifyFacebookError(err);

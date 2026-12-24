@@ -137,9 +137,10 @@ describe("cible à vérifier avant de republier", () => {
     expect((await jobs(id)).filter((j) => j.state === "WAITING").map((j) => j.postTargetId)).toEqual([(await target(id, "TIKTOK")).id]);
   });
 
-  it("programmer directement est refusé ; après « Corriger (repasser en brouillon) », c'est permis", async () => {
+  // « stuck_processing » : posts en échec d'avant la mise à jour, sous l'ancien nom.
+  it.each(["check_before_retry", "stuck_processing"])("%s : programmer directement est refusé ; après « Corriger (repasser en brouillon) », c'est permis", async (errorCode) => {
     const id = await draft();
-    await db.postTarget.update({ where: { id: (await target(id)).id }, data: { status: "FAILED", errorCode: "check_before_retry" } });
+    await db.postTarget.update({ where: { id: (await target(id)).id }, data: { status: "FAILED", errorCode } });
     await db.post.update({ where: { id }, data: { status: "FAILED" } });
     expect((await schedulePost(id, inHours(24), TZ)).error).toMatch(/peut-être déjà en ligne sur Instagram/);
     expect(boss.send).not.toHaveBeenCalled();

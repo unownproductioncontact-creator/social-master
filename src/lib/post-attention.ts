@@ -20,7 +20,7 @@ export function isTargetLate(target: { status: string; scheduledAt: Date | null 
 
 const LATE_CODE = "late_not_published";
 /** « stuck_processing » : même situation, sous l'ancien nom encore présent en base. */
-const CHECK_FIRST_CODES = ["check_before_retry", "stuck_processing"];
+export const CHECK_FIRST_CODES: readonly string[] = ["check_before_retry", "stuck_processing"];
 
 /**
  * Relance proposée d'un clic sur un post en échec : « late » = jamais parti, sans risque ; « check » =

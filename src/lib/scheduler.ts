@@ -2,7 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { Prisma, type Platform } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
-import { CHECK_BEFORE_RETRY } from "@/lib/errors";
+import { CHECK_FIRST_CODES } from "@/lib/post-attention";
 import { platformName } from "@/lib/social-accounts";
 import { checkTikTokDraftCapacityAt } from "@/lib/quota";
 import { youtubePrivacyFromOptions } from "@/lib/youtube-options";
@@ -30,7 +30,7 @@ const isServed = (t: TargetState) => t.status === "PUBLISHED" || t.status === "S
  * Envoi interrompu, peut-être déjà en ligne : ne repart qu'après « Corriger (repasser en brouillon) »,
  * geste explicite de l'utilisateur — jamais entraîné par la programmation du reste du post.
  */
-const mustBeCheckedFirst = (t: TargetState) => t.status === "FAILED" && t.errorCode === CHECK_BEFORE_RETRY;
+const mustBeCheckedFirst = (t: TargetState) => t.status === "FAILED" && CHECK_FIRST_CODES.includes(t.errorCode ?? "");
 
 /** Statuts qu'on peut programmer. Un post SCHEDULED a déjà ses jobs : en ajouter laisserait partir l'ancien. */
 const SCHEDULABLE_STATUSES = ["DRAFT", "FAILED", "PARTIALLY_PUBLISHED"] as const;
