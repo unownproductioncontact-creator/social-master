@@ -103,7 +103,9 @@ export async function parseVideoMeta(reader: ByteReader): Promise<VideoMeta> {
     const v1 = b[p] === 1;
     const timescale = v1 ? u32(b, p + 20) : u32(b, p + 12);
     const duration = v1 ? u64(b, p + 24) : u32(b, p + 16);
-    if (timescale > 0) durationSec = Math.round((duration / timescale) * 1000) / 1000;
+    // Vidéo fragmentée : 0, ou tous les bits à 1, veut dire « durée non renseignée », jamais « 0 seconde ».
+    const known = duration > 0 && duration < (v1 ? 2 ** 64 : 0xffffffff);
+    if (timescale > 0 && known) durationSec = Math.round((duration / timescale) * 1000) / 1000;
   }
 
   for (const trak of childBoxes(b, moov.payload, moov.end).filter((c) => c.type === "trak")) {

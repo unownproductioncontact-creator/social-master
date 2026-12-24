@@ -22,6 +22,18 @@ export function initialDestinations(channels: readonly ChannelGroup[], saved?: D
   return single ? Object.fromEntries(accounts.map((a) => [a.platform, a.id])) : {};
 }
 
+/**
+ * Cibles à montrer dans l'éditeur d'un brouillon, une par réseau. Un réseau peut être déjà publié sur un compte
+ * et en attente sur un autre : c'est la publication en attente qu'on modifie, sinon enregistrer la supprimerait.
+ * `served` = réseaux où il ne reste rien à publier (case verrouillée).
+ */
+export function editableTargets<T extends { platform: string; status: string }>(targets: readonly T[]): { targets: T[]; served: string[] } {
+  const isServed = (t: T) => t.status === "PUBLISHED" || t.status === "SENT_TO_INBOX";
+  const pending = targets.filter((t) => !isServed(t));
+  const served = targets.filter((t) => isServed(t) && !pending.some((p) => p.platform === t.platform));
+  return { targets: [...pending, ...served], served: [...new Set(served.map((t) => t.platform))] };
+}
+
 /** Coche ou décoche un compte. Un post a une seule publication par réseau : cocher un compte remplace l'autre. */
 export function toggleDestination(
   current: Destinations,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { accountTagger, channelGroups } from "@/lib/account-view";
 import { accountWarning } from "@/lib/account-warning";
-import { initialDestinations, nextMediaSelection, saveThenRun, toggleDestination } from "@/lib/composer-ui";
+import { editableTargets, initialDestinations, nextMediaSelection, saveThenRun, toggleDestination } from "@/lib/composer-ui";
 
 const account = (id: string, platform: string, username: string, label: string | null, day: number, status = "ACTIVE") => ({
   id,
@@ -104,5 +104,17 @@ describe("saveThenRun", () => {
   it("programmation refusée : l'erreur remonte avec le brouillon enregistré", async () => {
     const s = steps({ postId: "p1" }, { error: "Date passée." });
     expect(await saveThenRun({ postId: "p1", modified: true, ...s })).toEqual({ step: "run", postId: "p1", error: "Date passée." });
+  });
+});
+
+describe("brouillon déjà publié sur un compte, en attente sur un autre du même réseau", () => {
+  const online = { platform: "YOUTUBE", status: "PUBLISHED", socialAccountId: "ytC" };
+  const waiting = { platform: "YOUTUBE", status: "PENDING", socialAccountId: "yt" };
+  const instagram = { platform: "INSTAGRAM", status: "PUBLISHED", socialAccountId: "ig" };
+
+  it.each([[[online, waiting, instagram]], [[waiting, instagram, online]]])("la publication en attente reste modifiable, quel que soit l'ordre lu en base", (targets) => {
+    const { targets: shown, served } = editableTargets(targets);
+    expect(shown.map((t) => t.socialAccountId).sort()).toEqual(["ig", "yt"]);
+    expect(served).toEqual(["INSTAGRAM"]);
   });
 });

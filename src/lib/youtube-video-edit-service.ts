@@ -1,5 +1,5 @@
 import "server-only";
-import { matchAccountRef } from "@/lib/social-accounts";
+import { accountDisplayName, matchAccountRef } from "@/lib/social-accounts";
 import type { PostTargetStatus, Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { fetchYouTubeVideoDetails, listYouTubeChannelVideos, updateYouTubeVideo } from "@/lib/providers/youtube";
@@ -79,7 +79,13 @@ async function resolveVideo(userId: string, ref: VideoRef): Promise<{ error: str
       include: { postTargets: { where: { platform: "YOUTUBE" }, include: { socialAccount: true } } },
     });
     if (!post) return { error: "Post introuvable." };
-    const target = post.postTargets[0];
+    // Un post peut être sur deux chaînes YouTube : ne jamais modifier la vidéo de l'une à la place de l'autre.
+    const online = post.postTargets.filter((t) => t.platformPostId);
+    if (online.length > 1 && !fromLink) {
+      const list = online.map((t) => `${accountDisplayName(t.socialAccount)} : ${t.platformPostId}`).join(" ; ");
+      return { error: `Ce post est en ligne sur ${online.length} chaînes YouTube. Indiquez la vidéo voulue (${list}).` };
+    }
+    const target = online.find((t) => t.platformPostId === fromLink) ?? online[0] ?? post.postTargets[0];
     if (!target) return { error: "Ce post n'a pas de cible YouTube." };
     if (!target.platformPostId) {
       return {

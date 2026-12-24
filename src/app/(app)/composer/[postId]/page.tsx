@@ -19,6 +19,7 @@ import { trialFromOptions } from "@/lib/instagram-trial";
 import { tiktokDraftTimingFromOptions } from "@/lib/tiktok-options";
 import { accountTagger, channelGroups } from "@/lib/account-view";
 import { accountWarning } from "@/lib/account-warning";
+import { editableTargets } from "@/lib/composer-ui";
 import { isTikTokFinalized } from "@/lib/post-attention";
 import { TikTokDoneButton } from "@/components/dashboard/tiktok-done-button";
 import { getInstagramStatsForTarget } from "@/lib/instagram-stats-service";
@@ -89,18 +90,11 @@ export default async function EditPostPage(props: PageProps<"/composer/[postId]"
   const instagramStats = publishedInstagram
     ? await getInstagramStatsForTarget(publishedInstagram.socialAccountId, publishedInstagram.platformPostId!)
     : null;
-  // Réel d'essai (§34) : rappelé en lecture seule, sinon rien ne le distingue d'un Reel classique.
-  const igTrial = trialFromOptions(post.postTargets.find((t) => t.platform === "INSTAGRAM")?.platformOptions);
-
   // Plateformes déjà servies (P1-2) : une cible PUBLISHED/SENT_TO_INBOX ne sera jamais republiée par le
   // moteur (voir savePostDraft) — le formulaire l'indique en verrouillant la case correspondante.
-  const servedPlatforms = Array.from(
-    new Set(
-      post.postTargets
-        .filter((t) => t.status === "PUBLISHED" || t.status === "SENT_TO_INBOX")
-        .map((t) => t.platform)
-    )
-  );
+  const { targets: editable, served: servedPlatforms } = editableTargets(post.postTargets);
+  // Réel d'essai (§34) : rappelé en lecture seule, sinon rien ne le distingue d'un Reel classique.
+  const igTrial = trialFromOptions(editable.find((t) => t.platform === "INSTAGRAM")?.platformOptions);
 
   return (
     <div className="space-y-6">
@@ -164,19 +158,19 @@ export default async function EditPostPage(props: PageProps<"/composer/[postId]"
               .sort((a, b) => a.position - b.position)
               .map((pm) => pm.mediaAssetId),
             // Compte de chaque cible (§44).
-            destinations: Object.fromEntries(post.postTargets.map((t) => [t.platform, t.socialAccountId])),
-            targetInstagramStory: post.postTargets.some((t) => t.platform === "INSTAGRAM" && t.contentType === "STORY"),
+            destinations: Object.fromEntries(editable.map((t) => [t.platform, t.socialAccountId])),
+            targetInstagramStory: editable.some((t) => t.platform === "INSTAGRAM" && t.contentType === "STORY"),
             tiktokDraftTiming: tiktokDraftTimingFromOptions(
-              post.postTargets.find((t) => t.platform === "TIKTOK")?.platformOptions
+              editable.find((t) => t.platform === "TIKTOK")?.platformOptions
             ),
             youtubeTitle:
-              (post.postTargets.find((t) => t.platform === "YOUTUBE")?.platformOptions as { title?: string } | null)
+              (editable.find((t) => t.platform === "YOUTUBE")?.platformOptions as { title?: string } | null)
                 ?.title ?? undefined,
             instagramCoverTimeMs:
-              (post.postTargets.find((t) => t.platform === "INSTAGRAM")?.platformOptions as { coverTimeMs?: number } | null)
+              (editable.find((t) => t.platform === "INSTAGRAM")?.platformOptions as { coverTimeMs?: number } | null)
                 ?.coverTimeMs ?? null,
             instagramCollaborators: collaboratorsFromOptions(
-              post.postTargets.find((t) => t.platform === "INSTAGRAM")?.platformOptions
+              editable.find((t) => t.platform === "INSTAGRAM")?.platformOptions
             ),
             instagramTrial: igTrial,
           }}

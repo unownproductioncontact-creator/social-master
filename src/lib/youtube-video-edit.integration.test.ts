@@ -192,6 +192,36 @@ afterAll(async () => {
   await db.user.deleteMany({ where: { email: TEST_EMAIL } });
 });
 
+describe("post présent sur deux chaînes YouTube", () => {
+  async function withSecondChannel(platformPostId: string | null) {
+    const { postId, youtubeId } = await seed({ status: "PUBLISHED", platformPostId: platformPostId ? "vid_two_001" : undefined });
+    const other = await db.socialAccount.create({
+      data: { userId, platform: "YOUTUBE", platformAccountId: `UC_clips_${postId}`, username: "Clips", accessTokenEnc: "x", grantedScopes: EDIT_SCOPES },
+    });
+    await db.postTarget.create({
+      data: { postId, socialAccountId: other.id, platform: "YOUTUBE", contentType: "YOUTUBE_SHORT", status: "PUBLISHED", platformPostId: "vid_two_002" },
+    });
+    return { postId, youtubeId };
+  }
+
+  it("deux vidéos en ligne : on demande laquelle, rien n'est modifié ; le lien lève le doute", async () => {
+    const { postId } = await withSecondChannel("vid_two_001");
+    const result = await updateYouTubeVideoForUser(userId, { postId }, { title: "Nouveau" });
+    expect(result.error).toMatch(/2 chaînes.*Clips.*vid_two_002/);
+    expect(updateYouTubeVideo).not.toHaveBeenCalled();
+    vi.mocked(fetchYouTubeVideoDetails).mockResolvedValue(details({ id: "vid_two_002" }));
+    await getYouTubeVideoForUser(userId, { postId, video: "vid_two_002" });
+    expect(vi.mocked(fetchYouTubeVideoDetails).mock.calls[0]).toContain("vid_two_002");
+  });
+
+  it("une seule des deux est en ligne : c'est elle", async () => {
+    const { postId } = await withSecondChannel(null);
+    vi.mocked(fetchYouTubeVideoDetails).mockResolvedValue(details({ id: "vid_two_002" }));
+    expect((await getYouTubeVideoForUser(userId, { postId })).error ?? "").not.toMatch(/pas encore/);
+    expect(vi.mocked(fetchYouTubeVideoDetails).mock.calls[0]).toContain("vid_two_002");
+  });
+});
+
 describe("modifier une vidéo publiée", () => {
   it("par post_id : seuls les champs demandés changent chez YouTube, la cible et le journal suivent", async () => {
     const { postId, youtubeId } = await seed({ status: "PUBLISHED", platformPostId: "vid_pub_001", options: { title: "Ancien titre" } });

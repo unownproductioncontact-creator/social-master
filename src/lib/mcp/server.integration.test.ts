@@ -250,6 +250,20 @@ describe("schedule_post, reschedule_post, publish_post_now", () => {
   });
 });
 
+describe("get_instagram_stats par post_id", () => {
+  it("post encore en attente sur un compte, publié sur l'autre : lit celui qui est en ligne", async () => {
+    const other = await db.socialAccount.create({
+      data: { userId, platform: "INSTAGRAM", platformAccountId: `clips_${userId}`, username: "clips", accessTokenEnc: "x" },
+    });
+    const postId = await seed("PARTIALLY_PUBLISHED", [
+      { platform: "INSTAGRAM", status: "FAILED", socialAccountId: other.id },
+      { platform: "INSTAGRAM", status: "PUBLISHED", platformPostId: "ig-en-ligne" },
+    ]);
+    expect((await call("get_instagram_stats", { media: postId })).error ?? "").not.toMatch(/pas encore publié/);
+    await db.socialAccount.delete({ where: { id: other.id } });
+  });
+});
+
 describe("get_overview", () => {
   it("retards et envois bloqués, échecs des 7 derniers jours datés et expliqués, alertes Telegram", async () => {
     const past = (ms: number) => new Date(Date.now() - ms);
