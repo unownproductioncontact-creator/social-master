@@ -47,7 +47,7 @@ export function accountDisplayName(account: Pick<AccountLike, "label" | "usernam
   return account.platform === "FACEBOOK" ? account.username : `@${account.username}`;
 }
 
-/** Nom complet pour une liste : « Clips (@pokemoha_clips) ». */
+/** Nom complet pour une liste : « Clips (@mes_clips) ». */
 export function accountFullName(account: Pick<AccountLike, "label" | "username" | "platform">): string {
   const label = account.label?.trim();
   const handle = account.platform === "FACEBOOK" ? account.username : `@${account.username}`;
@@ -63,7 +63,7 @@ const normalize = (s: string) =>
     .toLowerCase();
 
 /**
- * Compte désigné par l'utilisateur (connecteur : « clips », « @pokemoha_clips », un identifiant) parmi les
+ * Compte désigné par l'utilisateur (connecteur : « clips », « @mes_clips », un identifiant) parmi les
  * comptes d'un réseau : nom donné, pseudo ou identifiant, sans accents ni casse. « principal » = le compte
  * principal. undefined si rien ne correspond.
  */

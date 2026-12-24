@@ -116,6 +116,39 @@ describe("Instagram", () => {
   });
 });
 
+describe("refus de publier qu'une lecture ne voit pas", () => {
+  /** Une publication refusée faute d'autorisation : le compte se lit encore très bien. */
+  async function refusedPublication(socialAccountId: string) {
+    await db.post.create({
+      data: {
+        userId,
+        status: "FAILED",
+        postTargets: { create: { socialAccountId, platform: "INSTAGRAM", contentType: "REEL", status: "FAILED", errorCode: "ig_permission" } },
+      },
+    });
+  }
+
+  it("le compte reste à reconnecter, sans « rien à faire »", async () => {
+    const id = await account("INSTAGRAM", { status: "NEEDS_REAUTH", expiresIn: 40 * DAY });
+    await refusedPublication(id);
+    vi.mocked(ig.fetchInstagramProfile).mockResolvedValue({ user_id: "1", username: "compte_test" });
+    await runTokenRefresh();
+    expect((await read(id)).status).toBe("NEEDS_REAUTH");
+    expect(notifyTelegram).not.toHaveBeenCalled();
+  });
+
+  it("reconnecté depuis, puis coupé pour une autre raison : se répare seul comme avant", async () => {
+    const id = await account("INSTAGRAM", { status: "NEEDS_REAUTH", expiresIn: 40 * DAY });
+    await refusedPublication(id);
+    await db.activityLog.create({
+      data: { userId, entityType: "SocialAccount", entityId: id, action: "instagram_refresh_failed", createdAt: new Date(Date.now() + 60_000) },
+    });
+    vi.mocked(ig.fetchInstagramProfile).mockResolvedValue({ user_id: "1", username: "compte_test" });
+    await runTokenRefresh();
+    expect((await read(id)).status).toBe("ACTIVE");
+  });
+});
+
 describe("Facebook : la Page est lue à chaque passage", () => {
   it("compte développeur bloqué : signalé avant le prochain post, avec la vraie marche à suivre, puis réparé seul", async () => {
     const id = await account("FACEBOOK");
