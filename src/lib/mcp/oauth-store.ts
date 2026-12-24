@@ -107,11 +107,12 @@ async function issueTokens(tx: Prisma.TransactionClient, id: string, clientId: s
  * Code présenté une 2e fois pendant sa validité : quelqu'un d'autre l'a eu aussi, et rien ne dit lequel des deux
  * a obtenu l'accès. On coupe donc l'accès qui en est issu (RFC 6749 §4.1.2) ; il suffit de se reconnecter.
  */
-async function revokeAccessFromCode(codeId: string): Promise<OAuthError> {
+async function revokeAccessFromCode(codeId: string, userId: string): Promise<OAuthError> {
   const revoked = await db.oAuthToken.updateMany({ where: { id: codeId, revokedAt: null }, data: { revokedAt: new Date() } });
   if (revoked.count > 0) {
     await notifyTelegram(
-      "🔐 Connexion à Social Master coupée par sécurité : son code d'autorisation a été utilisé deux fois.\nReconnectez le connecteur pour continuer."
+      "🔐 Connexion à Social Master coupée par sécurité : son code d'autorisation a été utilisé deux fois.\nReconnectez le connecteur pour continuer.",
+      { userId }
     );
   }
   return { error: "invalid_grant", error_description: "Code déjà utilisé." };
@@ -128,7 +129,7 @@ export async function exchangeAuthorizationCode(input: {
   if (!record || record.expiresAt.getTime() < Date.now()) {
     return { error: "invalid_grant", error_description: "Code d'autorisation invalide ou expiré." };
   }
-  if (record.usedAt) return revokeAccessFromCode(record.id);
+  if (record.usedAt) return revokeAccessFromCode(record.id, record.userId);
   if (record.clientId !== input.clientId || record.redirectUri !== input.redirectUri) {
     return { error: "invalid_grant", error_description: "Code émis pour un autre client ou une autre redirection." };
   }
@@ -140,7 +141,7 @@ export async function exchangeAuthorizationCode(input: {
     const consumed = await tx.oAuthAuthCode.updateMany({ where: { id: record.id, usedAt: null }, data: { usedAt: new Date() } });
     return consumed.count === 1 ? issueTokens(tx, record.id, record.clientId, record.userId) : null;
   });
-  return tokens ?? revokeAccessFromCode(record.id);
+  return tokens ?? revokeAccessFromCode(record.id, record.userId);
 }
 
 /**

@@ -17,6 +17,7 @@ import {
 } from "@/worker/boss";
 import { handlePublishBatch } from "@/worker/publish-job";
 import { runReconciliation } from "@/worker/reconcile-job";
+import { markWorkerPass } from "@/lib/worker-heartbeat";
 import { runTokenRefresh } from "@/worker/token-refresh-job";
 import { runStorageCheck } from "@/worker/storage-check-job";
 import { runMediaCleanup } from "@/worker/media-cleanup-job";
@@ -91,6 +92,7 @@ export async function startWorker(): Promise<void> {
 
   await boss.work(RECONCILE_QUEUE, every(RECONCILE_QUEUE), async () => {
     await runReconciliation();
+    markWorkerPass(); // lu par /api/healthz : le site peut répondre alors que le moteur est arrêté
   });
 
   await boss.work(TOKEN_REFRESH_QUEUE, every(TOKEN_REFRESH_QUEUE), async () => {

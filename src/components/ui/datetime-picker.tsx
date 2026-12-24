@@ -24,7 +24,7 @@ import {
  * date + une liste d'horaires par pas de 15 min pour l'heure.
  *
  * CONTRAT INCHANGÉ : `value`/`onChange` manipulent une chaîne datetime-local `yyyy-MM-dd'T'HH:mm`
- * (heure murale, comme avant), donc toute la logique appelante (fromZonedTime, fenêtre 23h-7h,
+ * (heure murale, comme avant), donc toute la logique appelante (fromZonedTime,
  * validation serveur) reste identique. Aucune conversion via UTC ici : on ne fait que découper/
  * recomposer la chaîne (aucune dérive de fuseau ni de changement d'heure).
  */

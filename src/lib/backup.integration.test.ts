@@ -20,9 +20,15 @@ let userId: string;
 let folder: string;
 
 type Dump = Awaited<ReturnType<typeof dumpDatabase>>;
-/** Lignes d'une table triées : l'ordre de lecture n'est pas garanti par Postgres. */
+/**
+ * Lignes triées et valeurs rangées par NOM de colonne : ni l'ordre de lecture, ni l'ordre des colonnes ne sont
+ * garantis (une base qui a évolué a ses nouvelles colonnes à la fin, une base neuve suit le schéma).
+ */
 const content = (dump: Dump) =>
-  dump.tables.map((t) => ({ name: t.name, columns: [...t.columns].sort(), rows: t.rows.map((r) => JSON.stringify(r)).sort() }));
+  dump.tables.map((t) => {
+    const columns = [...t.columns].sort();
+    return { name: t.name, columns, rows: t.rows.map((r) => JSON.stringify(columns.map((c) => r[t.columns.indexOf(c)]))).sort() };
+  });
 
 beforeAll(async () => {
   folder = mkdtempSync(path.join(tmpdir(), "sm-backup-"));

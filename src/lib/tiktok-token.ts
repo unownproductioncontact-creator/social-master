@@ -26,9 +26,9 @@ function stillValid(account: TikTokAccountTokens, minValidityMs: number): boolea
 }
 
 /**
- * Jeton d'accès TikTok utilisable tout de suite. Il ne vit que 24 h et le cron de rafraîchissement
- * (4h UTC) tombe pendant la veille nocturne du service (CLAUDE.md §21) : sans ceci, un envoi l'après-midi
- * partait avec un jeton expiré (constaté le 01/10/2026). On rafraîchit donc juste avant usage quand il
+ * Jeton d'accès TikTok utilisable tout de suite. Il ne vit que 24 h : compter sur le seul
+ * rafraîchissement quotidien a fait partir un envoi avec un jeton expiré (constaté le 01/10/2026, le service
+ * dormait à l'heure du cron). On rafraîchit donc juste avant usage quand il
  * expire dans moins de `minValidityMs`, en stockant le refresh_token renvoyé (rotation TikTok).
  *
  * Un seul renouvellement à la fois par compte : le jeton de renouvellement change à chaque usage, deux

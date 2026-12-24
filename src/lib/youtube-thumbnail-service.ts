@@ -191,7 +191,8 @@ async function fail(
   });
   await log(target, "youtube_thumbnail_failed", { code: failure.code, message, rawError, mediaId });
   await notifyTelegram(
-    `⚠️ Miniature YouTube non posée (la vidéo, elle, est bien publiée).\n${message}\n\n${appUrl()}/composer/${target.post.id}`
+    `⚠️ Miniature YouTube non posée (la vidéo, elle, est bien publiée).\n${message}\n\n${appUrl()}/composer/${target.post.id}`,
+    { userId: target.post.userId }
   );
   return { status: "FAILED", code: failure.code, message };
 }

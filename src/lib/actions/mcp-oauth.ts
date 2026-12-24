@@ -26,7 +26,8 @@ export async function approveMcpAuthorization(formData: FormData): Promise<void>
   });
   const destination = v.destination.kind === "loopback" ? "une application installée sur un ordinateur" : v.destination.host;
   await notifyTelegram(
-    `🔑 Nouvel accès à Social Master accordé à « ${v.clientName} » (${destination}).\nPas vous ? Révoquez-le dans Paramètres → Claude.`
+    `🔑 Nouvel accès à Social Master accordé à « ${v.clientName} » (${destination}).\nPas vous ? Révoquez-le dans Paramètres → Claude.`,
+    { userId: session.userId }
   );
   redirect(buildRedirect(v.redirectUri, { code, state: v.state }));
 }

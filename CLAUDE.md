@@ -2,7 +2,7 @@
 
 Planificateur de publications pour Instagram, TikTok, YouTube et une Page Facebook. On importe un média, on écrit la légende, on choisit l'heure : l'app publie seule. Elle se pilote aussi depuis Claude (serveur MCP). Usage personnel, quelques comptes, tout sur des offres gratuites.
 
-- Production : https://social-master-jitq.onrender.com (Render). Santé : `/api/healthz` (état + commit déployé).
+- Production : https://social-master-jitq.onrender.com (Render). Santé : `/api/healthz` (état du site et du moteur + commit déployé) ; `?strict=1` répond 503 si le moteur est arrêté.
 - **Le dépôt est PUBLIC** : jamais de secret, de nom de personne, d'e-mail personnel, de téléphone ni d'identifiant de compte, y compris ici, dans les commentaires et dans les messages de commit. Ne jamais y décrire une faille encore ouverte.
 
 ## Où trouver quoi
@@ -56,19 +56,19 @@ local-mcp/             envoi de fichiers depuis le Mac (MCP local, ligne de comm
 scripts/               démarrage, tests, sauvegarde, restauration, changement de clé
 ```
 
-**Vie d'un post** : `Post` (légende, heure) → une `PostTarget` par compte visé → un `PublishJob` + un job pg-boss par cible. Le worker prend le job à l'heure, passe la cible en `PROCESSING`, publie, écrit `PUBLISHED`, `SENT_TO_INBOX` (brouillon TikTok), `PLATFORM_SCHEDULED` (YouTube publiera seul) ou `FAILED`, puis recalcule l'état du post (`post-status.ts`). Toutes les 5 min, `reconcile` rattrape ce qui est resté bloqué.
+**Vie d'un post** : `Post` (légende, heure) → une `PostTarget` par compte visé → un `PublishJob` + un job pg-boss par cible. Le worker prend le job à l'heure, passe la cible en `PROCESSING`, publie, écrit `PUBLISHED`, `SENT_TO_INBOX` (brouillon TikTok), `PLATFORM_SCHEDULED` (YouTube publiera seul) ou `FAILED`, puis recalcule l'état du post (`post-status.ts`). Toutes les 5 min, `reconcile` rattrape ce qui est resté bloqué (job de 20 min au plus, cible conclue après 30 min sans activité).
 
-**Files** (`src/worker/index.ts`, heures UTC) : `publish`, `media-import` ; `reconcile` (*/5 min) ; `youtube-thumbnail`, `youtube-publication` ; `instagram-stats` (toutes les 6 h) ; `token-refresh` (4 h) ; `storage-check` (5 h) ; `media-cleanup` (6 h) ; `orphan-sweep` (le 1er du mois). Chaque file a son propre rythme d'interrogation : ne pas remettre le défaut de 2 s, il consommait la bande passante de Render (§42).
+**Files** (`src/worker/index.ts`, heures UTC) : `publish`, `media-import` ; `reconcile` (*/5 min) ; `youtube-thumbnail`, `youtube-publication` ; `instagram-stats` (toutes les 6 h) ; `token-refresh` (8 h, et à chaque démarrage) ; `storage-check` (9 h) ; `media-cleanup` (10 h) ; `orphan-sweep` (le 1er du mois). Chaque file a son propre rythme d'interrogation : ne pas remettre le défaut de 2 s, il consommait la bande passante de Render (§42).
 
 ## Règles non négociables
 
-1. **Jamais de double publication.** Une cible `PUBLISHED`, `SENT_TO_INBOX` ou `PLATFORM_SCHEDULED` n'est jamais renvoyée. Avant toute reprise, vérifier chez le réseau ce qui existe déjà (identifiant enregistré dès qu'on l'a : `tiktokPublishId`, `platformOptions.fbVideo`…). Dans le doute, échouer et le dire plutôt que renvoyer.
+1. **Jamais de double publication.** Une cible `PUBLISHED`, `SENT_TO_INBOX` ou `PLATFORM_SCHEDULED` n'est jamais renvoyée. Avant toute reprise, vérifier chez le réseau ce qui existe déjà (`tiktokPublishId`, `platformOptions.fbVideo`, et `publishTrace` écrite **avant** l'appel qui publie : `publish-trace.ts`). Dans le doute, échouer (`check_before_retry`) et le dire plutôt que renvoyer. Plus de 3 h de retard : pas publié (`late_not_published`), l'utilisateur décide.
 2. **Post, `PublishJob` et job pg-boss s'écrivent dans UNE transaction** (`dbFromPrismaTx`). Jamais de post « programmé » sans job.
 3. **Dates en UTC en base**, affichage et saisie dans le fuseau de l'utilisateur (`formatInTimeZone`, jamais le fuseau du serveur).
 4. **Jetons chiffrés** (`crypto.ts`), jamais envoyés au navigateur, jamais dans un journal ni une erreur.
 5. **Toute lecture ou écriture filtre par `userId`** issu de `verifySession()` (pages, actions) ou du jeton Bearer (MCP). `src/proxy.ts` ne lit que la signature du cookie : ce n'est pas une protection suffisante à lui seul.
 6. **Un fichier `"use server"` n'exporte que des fonctions prévues pour le navigateur** : chaque export est un point d'entrée public, à protéger et valider (zod). Le reste va dans un module `server-only`.
-7. **Les échecs se voient** : message clair en français sur la cible, journal, alerte Telegram si configurée. Jamais de `catch` muet sur une publication.
+7. **Les échecs se voient** : message clair en français sur la cible, journal, alerte Telegram si configurée (`notifyTelegram(message, { userId })` : toujours donner l'utilisateur concerné ; sans lui, le message part au propriétaire). Jamais de `catch` muet sur une publication.
 8. **Vérifier la doc officielle avant de coder contre une API**, et noter la date. Les limites changent, la mémoire se trompe.
 9. **Une correction de comportement vient avec un test qui échoue sans elle.** Un test existant ne se modifie que s'il décrivait l'ancien comportement.
 10. **Coût zéro** : pas de service payant ni de grosse sortie réseau par Render (vidéos = Worker Cloudflare).
@@ -96,7 +96,7 @@ scripts/               démarrage, tests, sauvegarde, restauration, changement d
 
 ## Pièges par réseau
 
-**Plusieurs comptes par réseau** sont permis (§44) : tout code qui cherche « le » compte Instagram doit prendre un identifiant de compte. Un post vise au plus un compte par réseau. Une ligne `SocialAccount` FACEBOOK n'est pas un compte TikTok : traiter chaque réseau explicitement, jamais par un `else`.
+**Plusieurs comptes par réseau** sont permis (§44) : tout code qui cherche « le » compte Instagram doit prendre un identifiant de compte. Un post vise au plus un compte par réseau. Compte principal = `isPrincipal`, sinon le plus ancien : passer par `principalAccount()`. Compte à reconnecter = on avertit (`accountWarning()`), on ne bloque pas. Une ligne `SocialAccount` FACEBOOK n'est pas un compte TikTok : traiter chaque réseau explicitement, jamais par un `else`.
 
 **Instagram** (§2, 22, 28, 34, 37, 43)
 - API « Instagram Login », compte professionnel obligatoire. `META_APP_ID` = identifiant du produit Instagram, différent de `FACEBOOK_APP_ID`.
@@ -130,9 +130,10 @@ scripts/               démarrage, tests, sauvegarde, restauration, changement d
 ## Connecteur Claude (§29, 31)
 
 - `/api/mcp`, protégé par OAuth 2.1 (`src/lib/mcp/`). 17 outils dans `server.ts` ; les mêmes services que l'interface, jamais une deuxième logique.
+- `save_draft` avec `post_id` : champ absent = inchangé, `null` / `false` / `[]` = retiré, valeur = posée. Un paramètre inconnu est refusé. `list_posts` et `list_media` renvoient `{ total, has_more, next_offset, … }`.
 - Les heures entrent et sortent dans le fuseau de l'utilisateur (`AAAA-MM-JJTHH:mm`).
 - Les accès se coupent dans Paramètres. Sites de retour autorisés : ceux de Claude, plus `MCP_REDIRECT_HOSTS`.
-- `local-mcp/` envoie les fichiers du Mac, limités à quelques dossiers. Son accès est gardé dans le dossier personnel, hors du dépôt : ne jamais le lire ni l'afficher.
+- `local-mcp/` envoie les fichiers du Mac, limités à quelques dossiers. Son accès est gardé dans le dossier personnel, hors du dépôt : ne jamais le lire ni l'afficher. Plusieurs programmes le partagent : tout renouvellement passe par le verrou de `client.mjs`. Envoi arrivé mais pas confirmé : `sm-upload.mjs --finish <media_id>`, sans renvoyer le fichier.
 
 ## Déploiement, en bref
 
