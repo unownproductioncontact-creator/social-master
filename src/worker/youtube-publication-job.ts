@@ -74,7 +74,8 @@ export async function runYouTubePublicationCheck(data: PublicationJobData, opts:
         true,
         "yt_scheduled_missing",
         "La vidéo programmée n'existe plus sur YouTube (supprimée dans Studio ?) : rien n'a été publié.",
-        `videos.list id=${data.videoId} : aucun résultat (vérification ${check})`
+        `videos.list id=${data.videoId} : aucun résultat (vérification ${check})`,
+        ["PLATFORM_SCHEDULED"]
       );
       return;
     case "give_up":
@@ -84,7 +85,8 @@ export async function runYouTubePublicationCheck(data: PublicationJobData, opts:
         true,
         "yt_scheduled_not_public",
         "YouTube n'a pas rendu la vidéo publique dans l'heure qui a suivi l'horaire prévu : elle est restée privée. Vérifiez dans YouTube Studio.",
-        `videos.list id=${data.videoId} : privacyStatus=${video!.privacyStatus ?? "?"} publishAt=${video!.publishAt ?? "aucun"} (vérification ${check})`
+        `videos.list id=${data.videoId} : privacyStatus=${video!.privacyStatus ?? "?"} publishAt=${video!.publishAt ?? "aucun"} (vérification ${check})`,
+        ["PLATFORM_SCHEDULED"]
       );
       return;
   }

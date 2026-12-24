@@ -1,3 +1,5 @@
+import { platformName } from "@/lib/social-accounts";
+
 export type ErrorClass = "transient" | "content_rejected" | "account_issue";
 
 // Sous-ensemble des codes "account_issue" qui signifient spécifiquement que le token/la connexion
@@ -5,6 +7,7 @@ export type ErrorClass = "transient" | "content_rejected" | "account_issue";
 const REAUTH_CODES = new Set([
   "ig_token_invalid",
   "ig_restricted",
+  "ig_permission",
   "tt_token_invalid",
   "tt_banned",
   "yt_token_invalid",
@@ -22,6 +25,84 @@ export type ClassifiedError = {
   code: string;
   message: string; // message FR affiché à l'utilisateur
 };
+
+// ---------------------------------------------------------------------------
+// Règles communes à toutes les plateformes : ne jamais publier deux fois, ne jamais publier trop tard.
+// ---------------------------------------------------------------------------
+
+/** L'envoi est peut-être en ligne : seule une demande explicite de l'utilisateur le fait repartir. */
+export const CHECK_BEFORE_RETRY = "check_before_retry";
+/** Heure prévue dépassée de trop longtemps (arrêt du service) : rien n'a été envoyé. */
+export const LATE_NOT_PUBLISHED = "late_not_published";
+export const MAX_LATENESS_MS = 3 * 60 * 60 * 1000;
+
+export function isTooLate(plannedAt: Date, now = new Date()): boolean {
+  return now.getTime() - plannedAt.getTime() > MAX_LATENESS_MS;
+}
+
+export function checkBeforeRetryMessage(platform: string): string {
+  const name = platformName(platform);
+  return `Envoi interrompu vers ${name} : la publication est peut-être déjà en ligne. Vérifiez sur ${name} avant de republier.`;
+}
+
+/**
+ * Demande de publication partie sans réponse claire : elle a pu aboutir. `verifiable` = la plateforme sait
+ * dire plus tard ce qu'il en est (conteneur Instagram, session YouTube) → on revérifie ; sinon on s'arrête
+ * tout de suite et l'utilisateur vérifie.
+ */
+export class UnverifiedPublishError extends Error {
+  readonly verifiable: boolean;
+  constructor(detail: string, verifiable: boolean) {
+    super(`publication à vérifier : ${detail}`);
+    this.name = "UnverifiedPublishError";
+    this.verifiable = verifiable;
+  }
+}
+
+export class LateNotPublishedError extends Error {
+  constructor() {
+    super("Heure prévue dépassée de plus de 3 h : pas publié. Vérifiez puis choisissez « Publier maintenant » ou une nouvelle date.");
+    this.name = "LateNotPublishedError";
+  }
+}
+
+/** Quota Instagram lu AVANT l'envoi : aucun code Meta à reconnaître, d'où une erreur typée. */
+export class InstagramQuotaError extends Error {
+  constructor(used: number, total: number) {
+    super(`Quota de publication Instagram atteint (${used}/${total} sur 24 h).`);
+    this.name = "InstagramQuotaError";
+  }
+}
+
+const NEVER_CONNECTED = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"]);
+
+/**
+ * La demande de publication n'a certainement PAS abouti : refus net de l'API (4xx, format
+ * « … (400): … » des fournisseurs) ou connexion jamais établie. Tout le reste (5xx, coupure, délai
+ * dépassé, réponse illisible) laisse un doute.
+ */
+export function isClearRefusal(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (/^[^(]*\(4(?!08)\d\d\)/.test(err.message)) return true;
+  const code = (err.cause as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" && NEVER_CONNECTED.has(code);
+}
+
+/** Classe n'importe quelle erreur du job de publication. */
+export function classifyPublishError(platform: string | undefined, err: unknown, isLastAttempt: boolean): ClassifiedError {
+  if (err instanceof LateNotPublishedError) {
+    return { errorClass: "content_rejected", code: LATE_NOT_PUBLISHED, message: err.message };
+  }
+  if (err instanceof UnverifiedPublishError) {
+    return err.verifiable && !isLastAttempt
+      ? { errorClass: "transient", code: "publish_unverified", message: "Envoi pas encore confirmé : nouvelle vérification en cours, sans republier." }
+      : { errorClass: "content_rejected", code: CHECK_BEFORE_RETRY, message: checkBeforeRetryMessage(platform ?? "") };
+  }
+  if (platform === "TIKTOK") return classifyTikTokError(err);
+  if (platform === "YOUTUBE") return classifyYouTubeError(err);
+  if (platform === "FACEBOOK") return classifyFacebookError(err);
+  return classifyInstagramError(err);
+}
 
 /**
  * Extrait `error.code` et `error.error_subcode` (ENTIERS) du corps JSON Meta injecté dans le message
@@ -54,7 +135,10 @@ function extractMetaError(message: string): { code: number | null; subcode: numb
   };
 }
 
-const IG_MEDIA_SUBCODES = new Set([2207004, 2207008, 2207028, 2207035, 2207036, 2207037, 2207038, 2207039, 2207040]);
+// 2207008 n'y figure pas : c'est une erreur TEMPORAIRE de Meta, pas un refus du média.
+const IG_MEDIA_SUBCODES = new Set([2207004, 2207028, 2207035, 2207036, 2207037, 2207038, 2207039, 2207040]);
+// Série 36000 (poids, ratio, dimensions, format), 352 (format vidéo), 9004 (fichier illisible à son adresse).
+const IG_MEDIA_CODES = new Set([36000, 36001, 36002, 36003, 36004, 352, 9004]);
 const IG_REAUTH_SUBCODES = new Set([458, 459, 460, 463, 464, 467]);
 
 /**
@@ -65,6 +149,10 @@ const IG_REAUTH_SUBCODES = new Set([458, 459, 460, 463, 464, 467]);
  */
 export function classifyInstagramError(err: unknown): ClassifiedError {
   const message = err instanceof Error ? err.message : String(err);
+
+  if (err instanceof InstagramQuotaError) {
+    return { errorClass: "account_issue", code: "ig_quota", message: "Quota de publication Instagram atteint pour aujourd'hui." };
+  }
 
   // Marqueurs internes (waitForContainerReady) — pas des codes Meta, matchés en clair sans risque.
   // Conteneur en échec alors qu'une image de couverture était fournie (§37) : le worker a noté de ne
@@ -115,8 +203,16 @@ export function classifyInstagramError(err: unknown): ClassifiedError {
     };
   }
   // Média non conforme (specs format/ratio/durée).
-  if (code === 36000 || (subcode !== null && IG_MEDIA_SUBCODES.has(subcode))) {
-    return { errorClass: "content_rejected", code: "ig_media_invalid", message: "Instagram a refusé ce média (format, ratio ou légende invalide)." };
+  if ((code !== null && IG_MEDIA_CODES.has(code)) || (subcode !== null && IG_MEDIA_SUBCODES.has(subcode))) {
+    return { errorClass: "content_rejected", code: "ig_media_invalid", message: "Instagram a refusé ce média (format, poids, ratio ou légende invalide)." };
+  }
+  // Droit manquant (10, 200-299) : seule une reconnexion acceptant toutes les autorisations répare.
+  if (code === 10 || (code !== null && code >= 200 && code <= 299)) {
+    return {
+      errorClass: "account_issue",
+      code: "ig_permission",
+      message: "La connexion Instagram n'a pas le droit de publier — reconnectez votre compte en acceptant toutes les autorisations.",
+    };
   }
   // Rate-limit générique app-level → transitoire.
   if (code === 80002 || code === 429 || code === 17) {

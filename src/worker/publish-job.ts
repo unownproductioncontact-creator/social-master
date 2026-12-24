@@ -5,8 +5,20 @@ import { decryptToken, encryptToken } from "@/lib/crypto";
 import { getPublicMediaUrl, mediaWorkerEnabled, mediaWorkerPushConfig } from "@/lib/storage";
 import { mediaUrlDelivery, tiktokVideoDelivery, youtubeDelivery, type DeliveryPath } from "@/lib/delivery-path";
 import { ensureJpegVersion } from "@/lib/image-convert";
-import { classifyFacebookError, classifyInstagramError, classifyTikTokError, classifyYouTubeError, needsReauth } from "@/lib/errors";
-import type { Prisma } from "@/generated/prisma/client";
+import {
+  classifyPublishError,
+  InstagramQuotaError,
+  isClearRefusal,
+  isTooLate,
+  LateNotPublishedError,
+  needsReauth,
+  UnverifiedPublishError,
+} from "@/lib/errors";
+import { Prisma, type PostTargetStatus } from "@/generated/prisma/client";
+import { readPublishTrace, savePublishTrace } from "@/lib/publish-trace";
+import { deliverInstagram, pickPublishedMedia, type InstagramPost } from "@/lib/instagram-publish";
+import { captionExcerpt } from "@/lib/instagram-stats";
+import { accountDisplayName, platformName } from "@/lib/social-accounts";
 import {
   facebookReelPublishRequested,
   fetchFacebookPermalink,
@@ -21,7 +33,15 @@ import {
 import { deliverFacebookVideo, readFacebookProgress, withFacebookProgress } from "@/lib/facebook-publish";
 import { recomputePostStatus } from "@/lib/post-status";
 import { purgeMediaForPublishedPost } from "@/lib/media-delete";
-import { publishInstagramMedia, publishInstagramCarousel, getContentPublishingLimit } from "@/lib/providers/instagram";
+import {
+  fetchMediaPermalink,
+  getContainerStatus,
+  getContentPublishingLimit,
+  listInstagramMediaPage,
+  prepareInstagramCarousel,
+  prepareInstagramMedia,
+  publishContainer,
+} from "@/lib/providers/instagram";
 import {
   startTikTokDraftVideo,
   startTikTokDraftVideoFromUrl,
@@ -32,7 +52,7 @@ import { deliverTikTokDraft, tiktokReception, type TikTokReception } from "@/lib
 import { freshTikTokAccessToken } from "@/lib/tiktok-token";
 import { collaboratorsFromOptions } from "@/lib/instagram-collaborators";
 import { trialFromOptions } from "@/lib/instagram-trial";
-import { publishYouTubeShort, refreshYouTubeAccessToken } from "@/lib/providers/youtube";
+import { deleteYouTubeVideo, publishYouTubeShort, refreshYouTubeAccessToken } from "@/lib/providers/youtube";
 import { resolveYouTubeTitle } from "@/lib/content-type";
 import { youtubePrivacyFromOptions } from "@/lib/youtube-options";
 import { CONFIRM_DELAY_MS, uploadAsScheduled } from "@/lib/youtube-scheduling";
@@ -45,6 +65,9 @@ import { appUrl } from "@/lib/app-url";
 type PublishJobData = { postTargetId: string; idempotencyKey: string };
 type JobResult = { id: string; status: "completed" | "failed" | "deadletter" };
 
+/** Cible servie : plus d'erreur affichée, plus de trace d'envoi (celle de YouTube contient un secret). */
+const NOTHING_PENDING = { errorCode: null, errorMessage: null, publishTrace: Prisma.DbNull };
+
 /** Légende finale d'une cible : override éventuel sinon légende du post, puis la ligne de hashtags. */
 export function composeCaption(target: {
   captionOverride: string | null;
@@ -54,12 +77,43 @@ export function composeCaption(target: {
   return [target.captionOverride ?? target.post.caption, hashtagLine].filter(Boolean).join("\n\n");
 }
 
+/** Une suite de livraison ratée (base coupée, Telegram muet) ne remet jamais en cause ce qui est en ligne. */
+async function bestEffort<T>(what: string, task: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await task();
+  } catch (err) {
+    console.error(`[publish-job] ${what}`, err);
+    return undefined;
+  }
+}
+
+/**
+ * Note qu'une publication est en ligne. Base coupée à cet instant : la publication est faite, donc surtout
+ * pas un échec ordinaire (« réessayez ») — la nouvelle tentative la retrouvera grâce à la trace.
+ */
+async function recordDelivery(postTargetId: string, data: Prisma.PostTargetUpdateManyMutationInput): Promise<boolean> {
+  try {
+    const { count } = await db.postTarget.updateMany({ where: { id: postTargetId }, data: { ...data, ...NOTHING_PENDING } });
+    return count > 0;
+  } catch (err) {
+    throw new UnverifiedPublishError(`en ligne, mais pas enregistré (${err instanceof Error ? err.message : String(err)})`, true);
+  }
+}
+
+type NamedAccount = { platform: string; username: string; label: string | null };
+
+/** « Instagram — @compte », pour savoir quel compte est concerné quand il y en a plusieurs par réseau. */
+function accountLine(platform: string, account: NamedAccount): string {
+  return `${platformName(platform)} — ${accountDisplayName(account)}`;
+}
+
 /**
  * Suites communes d'une livraison réussie (publication, ou brouillon TikTok — y compris confirmé en
  * différé par la réconciliation) : notif Telegram, journal, statut du post, purge éventuelle des médias.
+ * Toutes au mieux : la publication est faite, un accroc ici ne doit pas relancer le job.
  */
 export async function afterTargetDelivered(
-  target: { id: string; platform: string; postId: string; post: { userId: string } },
+  target: { id: string; platform: string; postId: string; socialAccountId: string; socialAccount: NamedAccount; post: { userId: string } },
   caption: string,
   extraDetail: {
     tiktokReception?: TikTokReception;
@@ -74,50 +128,94 @@ export async function afterTargetDelivered(
   // copier — l'API TikTok ne transmet pas la caption, et Telegram est déjà sur le téléphone du user
   // (copie en un appui long, zéro navigation) là où TikTok notifie le brouillon. La légende réutilise
   // EXACTEMENT le `caption` composé plus haut (même format que le bouton « Copier la légende »).
-  // Best-effort : notifyTelegram est un no-op silencieux si non configuré et n'échoue jamais bruyamment.
   if (target.platform === "TIKTOK") {
-    await notifyTelegram(
-      `📥 Brouillon TikTok déposé — ouvre tes notifications TikTok pour finaliser.\n\n` +
-        `Légende à copier :\n${caption}\n\n${appUrl()}/composer/${target.postId}`
+    await bestEffort("notification du brouillon TikTok impossible", () =>
+      notifyTelegram(
+        `📥 Brouillon déposé (${accountLine(target.platform, target.socialAccount)}) — ouvre tes notifications TikTok pour finaliser.\n\n` +
+          `Légende à copier :\n${caption}\n\n${appUrl()}/composer/${target.postId}`,
+        { userId: target.post.userId }
+      )
     );
   }
 
-  await db.activityLog.create({
-    data: {
-      userId: target.post.userId,
-      entityType: "PostTarget",
-      entityId: target.id,
-      action: `${target.platform.toLowerCase()}_published`,
-      detail: { postId: target.postId, ...extraDetail },
-    },
-  });
-  const resolvedStatus = await recomputePostStatus(target.postId);
+  await bestEffort(`journal impossible (target ${target.id})`, () =>
+    db.activityLog.create({
+      data: {
+        userId: target.post.userId,
+        entityType: "PostTarget",
+        entityId: target.id,
+        action: `${target.platform.toLowerCase()}_published`,
+        detail: { postId: target.postId, ...extraDetail },
+      },
+    })
+  );
+  // Le compte vient de publier : son badge « reconnexion requise » est périmé, et l'excluait du
+  // renouvellement de jeton et des statistiques.
+  await bestEffort(`état du compte non remis à jour (target ${target.id})`, () =>
+    db.socialAccount.updateMany({ where: { id: target.socialAccountId, status: "NEEDS_REAUTH" }, data: { status: "ACTIVE" } })
+  );
+  // Raté ici, le statut du post est recalculé par la réconciliation.
+  const resolvedStatus = await bestEffort(`statut du post ${target.postId} non recalculé`, () => recomputePostStatus(target.postId));
   // Purge immédiate des médias devenus inutiles si le post est entièrement publié ET que le
-  // propriétaire a choisi la rétention « Dès la publication » (no-op sinon). Best-effort : ne doit
-  // jamais faire échouer la publication déjà réussie.
+  // propriétaire a choisi la rétention « Dès la publication » (no-op sinon).
   if (resolvedStatus === "PUBLISHED") {
-    await purgeMediaForPublishedPost(target.postId).catch((err) =>
-      console.error(`[publish-job] purge immédiate échouée (post ${target.postId})`, err)
-    );
+    await bestEffort(`purge immédiate échouée (post ${target.postId})`, () => purgeMediaForPublishedPost(target.postId));
   }
 }
 
-async function processTarget(postTargetId: string): Promise<void> {
+/**
+ * Prend la cible en charge, seulement si CE job correspond encore à la programmation en cours : post
+ * programmé, PublishJob toujours là, cible pas encore résolue. Un job resté en file après une annulation,
+ * une reprogrammation ou une conclusion de la réconciliation ne publie donc rien (règle d'ingénierie n°1).
+ * PLATFORM_SCHEDULED : YouTube détient déjà la vidéo et la publiera lui-même (§38) — jamais de renvoi.
+ */
+async function claimTarget(postTargetId: string, idempotencyKey: string) {
+  const claimed = await db.postTarget.updateMany({
+    where: {
+      id: postTargetId,
+      status: { in: ["PENDING", "PROCESSING"] },
+      post: { status: "SCHEDULED" },
+      publishJobs: { some: { idempotencyKey } },
+    },
+    data: { status: "PROCESSING" },
+  });
+  if (claimed.count === 0) return null;
+
   const target = await db.postTarget.findUnique({
     where: { id: postTargetId },
     include: {
       post: { include: { postMedia: { include: { mediaAsset: true } } } },
       socialAccount: true,
       coverMedia: true,
+      publishJobs: { where: { idempotencyKey } },
     },
   });
+  if (!target) return null;
+  // Annulé pile pendant la prise en charge : relu après coup, donc jamais manqué. On rend la cible.
+  if (target.post.status !== "SCHEDULED" || target.publishJobs.length === 0) {
+    await db.postTarget.updateMany({ where: { id: postTargetId, status: "PROCESSING" }, data: { status: "PENDING" } });
+    return null;
+  }
+  return { ...target, job: target.publishJobs[0] };
+}
 
-  // Idempotence : la cible a disparu ou est déjà résolue → rien à faire (règle d'ingénierie n°1).
-  // PLATFORM_SCHEDULED : YouTube détient déjà la vidéo et la publiera lui-même (§38) — jamais de renvoi.
+async function processTarget(postTargetId: string, idempotencyKey: string): Promise<void> {
+  const target = await claimTarget(postTargetId, idempotencyKey);
   if (!target) return;
-  if (target.status === "PUBLISHED" || target.status === "SENT_TO_INBOX" || target.status === "PLATFORM_SCHEDULED") return;
 
-  await db.postTarget.update({ where: { id: postTargetId }, data: { status: "PROCESSING" } });
+  // Ce qu'une tentative précédente a pu envoyer : on vérifie ou on reprend, on ne republie jamais. Sans
+  // trace, rien n'est parti (elle est toujours écrite avant l'appel qui publie).
+  const trace = readPublishTrace(target.publishTrace);
+  const fbProgress = readFacebookProgress(target.platformOptions);
+  if (trace?.kind === "unknown") throw new UnverifiedPublishError("trace d'envoi illisible", false);
+
+  // Après un long arrêt du service, l'arriéré ne sort pas d'un coup. Vérifié ici, puis avant chaque étape
+  // qui publie : une reprise peut encore constater un envoi déjà fait.
+  const plannedAt = target.scheduledAt ?? target.job.runAt;
+  const refuseIfLate = () => {
+    if (isTooLate(plannedAt)) throw new LateNotPublishedError();
+  };
+  if (!trace && !fbProgress && !target.tiktokPublishId) refuseIfLate();
 
   const orderedMedia = target.post.postMedia
     .slice()
@@ -138,92 +236,121 @@ async function processTarget(postTargetId: string): Promise<void> {
   let thumbnail: string | undefined;
 
   if (target.platform === "INSTAGRAM") {
-    const quota = await getContentPublishingLimit(target.socialAccount.platformAccountId, accessToken);
-    if (quota.quotaUsage >= quota.quotaTotal) {
-      throw new Error("Quota de publication Instagram atteint (2207042 / erreur 9)");
-    }
+    const igUserId = target.socialAccount.platformAccountId;
     // Collaborateurs invités (CLAUDE.md §28) : jamais sur une Story (non supporté par l'API).
     const collaborators = target.contentType === "STORY" ? [] : collaboratorsFromOptions(target.platformOptions);
+    const known = trace?.kind === "instagram" ? trace : null;
+    cover = known?.cover;
 
-    const result =
-      target.contentType === "CAROUSEL"
-        ? await publishInstagramCarousel(
-            target.socialAccount.platformAccountId,
-            accessToken,
-            caption,
-            await Promise.all(
-              orderedMedia.map(async (media) => {
-                const isVideo = media.mimeType.startsWith("video/");
-                const key = isVideo ? media.storageKey : await ensureJpegVersion(media.storageKey, media.mimeType);
-                return { mediaUrl: getPublicMediaUrl(key), isVideo };
-              })
-            ),
-            undefined, // intervalle de poll par défaut
-            undefined, // délai max par défaut
-            collaborators
-          )
-        : await (async () => {
-            const media = orderedMedia[0];
-            const isImage = target.contentType === "IMAGE" || (target.contentType === "STORY" && !media.mimeType.startsWith("video/"));
-            const key = isImage ? await ensureJpegVersion(media.storageKey, media.mimeType) : media.storageKey;
-            // Couverture du Reel (§37) : image de la médiathèque (cover_url, servie par le Worker) si
-            // choisie et pas déjà refusée par Instagram, sinon la frame choisie (thumb_offset).
-            const plan = coverPlan(target.contentType, target.platformOptions, target.coverMedia);
-            let coverUrl: string | undefined;
-            let coverPrepError: string | undefined;
-            if (plan.coverMedia) {
-              // Copie JPEG si besoin (PNG/WebP) : son échec ne doit pas empêcher le Reel de partir.
-              try {
-                coverUrl = getPublicMediaUrl(await ensureJpegVersion(plan.coverMedia.storageKey, plan.coverMedia.mimeType));
-              } catch (err) {
-                coverPrepError = `Couverture illisible : ${err instanceof Error ? err.message : String(err)}`;
-                console.error(`[publish-job] couverture ignorée (target ${postTargetId}) : ${coverPrepError}`);
-              }
-            }
-            try {
-              const published = await publishInstagramMedia({
-                igUserId: target.socialAccount.platformAccountId,
-                accessToken,
-                caption,
-                mediaType: target.contentType === "REEL" ? "REELS" : target.contentType === "STORY" ? "STORIES" : "IMAGE",
-                mediaUrl: getPublicMediaUrl(key),
-                isVideo: media.mimeType.startsWith("video/"),
-                thumbOffsetMs: plan.thumbOffsetMs,
-                coverUrl,
-                collaborators,
-                // Réel d'essai (§34) : Reel uniquement.
-                trialStrategy: target.contentType === "REEL" ? trialFromOptions(target.platformOptions) : null,
-              });
-              const coverError = published.coverIgnored ?? coverPrepError;
-              cover = coverError
-                ? { applied: "frame", reason: "cover_refused", thumbOffsetMs: plan.thumbOffsetMs, error: coverError.slice(0, 500) }
-                : plan.result;
-              return published;
-            } catch (err) {
-              // Conteneur en échec alors qu'une couverture était fournie : impossible de savoir si c'est
-              // elle ou la vidéo. On note de ne plus l'envoyer et on relance (erreur passagère) — au pire
-              // le Reel part avec une frame de la vidéo, jamais pas du tout à cause de la couverture.
-              if (coverUrl && err instanceof Error && err.message.includes("ig_container_error")) {
-                await db.postTarget.update({
-                  where: { id: postTargetId },
-                  data: { platformOptions: { ...((target.platformOptions as object | null) ?? {}), coverRefused: "container_error" } },
-                });
-                throw new Error(`ig_cover_retry: conteneur en échec avec la couverture, nouvel essai sans elle (${err.message})`);
-              }
-              throw err;
-            }
-          })();
+    const prepareCarousel = async () =>
+      prepareInstagramCarousel(
+        igUserId,
+        accessToken,
+        caption,
+        await Promise.all(
+          orderedMedia.map(async (media) => {
+            const isVideo = media.mimeType.startsWith("video/");
+            const key = isVideo ? media.storageKey : await ensureJpegVersion(media.storageKey, media.mimeType);
+            return { mediaUrl: getPublicMediaUrl(key), isVideo };
+          })
+        ),
+        undefined, // intervalle de poll par défaut
+        undefined, // délai max par défaut
+        collaborators
+      );
 
-    await db.postTarget.update({
-      where: { id: postTargetId },
-      data: {
-        status: "PUBLISHED",
-        platformPostId: result.platformPostId,
-        platformPostUrl: result.platformPostUrl,
-        publishedAt: new Date(),
-        errorCode: null,
-        errorMessage: null,
+    const prepareSingle = async () => {
+      const media = orderedMedia[0];
+      const isImage = target.contentType === "IMAGE" || (target.contentType === "STORY" && !media.mimeType.startsWith("video/"));
+      const key = isImage ? await ensureJpegVersion(media.storageKey, media.mimeType) : media.storageKey;
+      // Couverture du Reel (§37) : image de la médiathèque (cover_url, servie par le Worker) si
+      // choisie et pas déjà refusée par Instagram, sinon la frame choisie (thumb_offset).
+      const plan = coverPlan(target.contentType, target.platformOptions, target.coverMedia);
+      let coverUrl: string | undefined;
+      let coverPrepError: string | undefined;
+      if (plan.coverMedia) {
+        // Copie JPEG si besoin (PNG/WebP) : son échec ne doit pas empêcher le Reel de partir.
+        try {
+          coverUrl = getPublicMediaUrl(await ensureJpegVersion(plan.coverMedia.storageKey, plan.coverMedia.mimeType));
+        } catch (err) {
+          coverPrepError = `Couverture illisible : ${err instanceof Error ? err.message : String(err)}`;
+          console.error(`[publish-job] couverture ignorée (target ${postTargetId}) : ${coverPrepError}`);
+        }
+      }
+      try {
+        const prepared = await prepareInstagramMedia({
+          igUserId,
+          accessToken,
+          caption,
+          mediaType: target.contentType === "REEL" ? "REELS" : target.contentType === "STORY" ? "STORIES" : "IMAGE",
+          mediaUrl: getPublicMediaUrl(key),
+          isVideo: media.mimeType.startsWith("video/"),
+          thumbOffsetMs: plan.thumbOffsetMs,
+          coverUrl,
+          collaborators,
+          // Réel d'essai (§34) : Reel uniquement.
+          trialStrategy: target.contentType === "REEL" ? trialFromOptions(target.platformOptions) : null,
+        });
+        const coverError = prepared.coverIgnored ?? coverPrepError;
+        cover = coverError
+          ? { applied: "frame", reason: "cover_refused", thumbOffsetMs: plan.thumbOffsetMs, error: coverError.slice(0, 500) }
+          : plan.result;
+        return prepared.containerId;
+      } catch (err) {
+        // Conteneur en échec alors qu'une couverture était fournie : impossible de savoir si c'est
+        // elle ou la vidéo. On note de ne plus l'envoyer et on relance (erreur passagère) — au pire
+        // le Reel part avec une frame de la vidéo, jamais pas du tout à cause de la couverture.
+        if (coverUrl && err instanceof Error && err.message.includes("ig_container_error")) {
+          await db.postTarget.update({
+            where: { id: postTargetId },
+            data: { platformOptions: { ...((target.platformOptions as object | null) ?? {}), coverRefused: "container_error" } },
+          });
+          throw new Error(`ig_cover_retry: conteneur en échec avec la couverture, nouvel essai sans elle (${err.message})`);
+        }
+        throw err;
+      }
+    };
+
+    let startedAt = known?.startedAt ?? new Date().toISOString();
+    const result = await deliverInstagram({
+      existing: known?.containerId ?? null,
+      prepare: async () => {
+        startedAt = new Date().toISOString();
+        const quota = await getContentPublishingLimit(igUserId, accessToken);
+        if (quota.quotaUsage >= quota.quotaTotal) throw new InstagramQuotaError(quota.quotaUsage, quota.quotaTotal);
+        return target.contentType === "CAROUSEL" ? prepareCarousel() : prepareSingle();
       },
+      save: async (containerId) => {
+        await savePublishTrace(postTargetId, containerId ? { kind: "instagram", containerId, startedAt, ...(cover ? { cover } : {}) } : null);
+      },
+      status: (containerId) => getContainerStatus(containerId, accessToken),
+      beforePublish: refuseIfLate,
+      publish: async (containerId): Promise<InstagramPost> => {
+        const id = await publishContainer(igUserId, containerId, accessToken);
+        return { id, permalink: await fetchMediaPermalink(id, accessToken) };
+      },
+      findPublished: async () => {
+        // L'API ne liste pas les Stories : publiée, mais sans lien.
+        if (target.contentType === "STORY") return null;
+        const { items } = await listInstagramMediaPage(igUserId, accessToken, { fields: "id,caption,timestamp,permalink", limit: 25 });
+        const others = await db.postTarget.findMany({
+          where: { platform: "INSTAGRAM", platformPostId: { in: items.map((m) => m.id) }, id: { not: postTargetId } },
+          select: { platformPostId: true },
+        });
+        const media = pickPublishedMedia(items, {
+          caption,
+          startedAt: new Date(startedAt),
+          knownIds: new Set(others.map((t) => t.platformPostId!)),
+        });
+        return media ? { id: media.id, permalink: media.permalink ?? null } : null;
+      },
+    });
+
+    await recordDelivery(postTargetId, {
+      status: "PUBLISHED",
+      platformPostId: result?.id ?? null,
+      platformPostUrl: result?.permalink ?? null,
+      publishedAt: new Date(),
     });
     // Meta a téléchargé le fichier à l'URL de `getPublicMediaUrl` : Worker si configuré, sinon /api/m/.
     delivery = mediaUrlDelivery(mediaWorkerEnabled());
@@ -259,7 +386,10 @@ async function processTarget(postTargetId: string): Promise<void> {
     // privée avec publishAt = heure prévue, c'est YouTube qui la publiera. Job « à l'heure » (ancien
     // chemin, post à moins de 15 min) ou envoi anticipé arrivé trop tard → publication directe.
     const privacy = youtubePrivacyFromOptions(target.platformOptions);
-    const scheduledOnYouTube = uploadAsScheduled(privacy, target.scheduledAt, new Date()) ? target.scheduledAt : null;
+    const plannedOnYouTube = uploadAsScheduled(privacy, target.scheduledAt, new Date()) ? target.scheduledAt : null;
+    const known = trace?.kind === "youtube" ? trace : null;
+    // Date réellement donnée à YouTube : celle de la session reprise, sinon celle d'aujourd'hui.
+    let scheduledOnYouTube = known ? (known.publishAt ? new Date(known.publishAt) : null) : plannedOnYouTube;
     const result = await publishYouTubeShort({
       accessToken: refreshed.access_token,
       storageKey: media.storageKey,
@@ -268,31 +398,50 @@ async function processTarget(postTargetId: string): Promise<void> {
       description: caption,
       contentType: media.mimeType,
       privacyStatus: privacy,
-      publishAt: scheduledOnYouTube ?? undefined,
+      publishAt: plannedOnYouTube ?? undefined,
+      session: {
+        existing: known?.session ?? null,
+        save: async (session) => {
+          scheduledOnYouTube = plannedOnYouTube;
+          await savePublishTrace(postTargetId, {
+            kind: "youtube",
+            session,
+            startedAt: new Date().toISOString(),
+            publishAt: plannedOnYouTube?.toISOString() ?? null,
+          });
+        },
+        beforeSend: refuseIfLate,
+      },
     });
 
     if (scheduledOnYouTube) {
-      await db.postTarget.update({
-        where: { id: postTargetId },
-        data: {
-          status: "PLATFORM_SCHEDULED",
-          platformPostId: result.platformPostId,
-          platformPostUrl: result.platformPostUrl,
-          errorCode: null,
-          errorMessage: null,
-        },
+      const publishAt: Date = scheduledOnYouTube;
+      const kept = await recordDelivery(postTargetId, {
+        status: "PLATFORM_SCHEDULED",
+        platformPostId: result.platformPostId,
+        platformPostUrl: result.platformPostUrl,
       });
-      await db.activityLog.create({
-        data: {
-          userId: target.post.userId,
-          entityType: "PostTarget",
-          entityId: postTargetId,
-          action: "youtube_scheduled",
-          detail: { postId: target.postId, videoId: result.platformPostId, publishAt: scheduledOnYouTube.toISOString(), delivery },
-        },
-      });
+      if (!kept) {
+        // Post supprimé pendant l'envoi : sans cible, plus personne ne pourrait annuler cette vidéo, et
+        // YouTube la rendrait publique à l'heure prévue.
+        await bestEffort(`vidéo YouTube ${result.platformPostId} orpheline, à supprimer dans YouTube Studio`, () =>
+          deleteYouTubeVideo(refreshed.access_token, result.platformPostId)
+        );
+        return;
+      }
+      await bestEffort(`journal impossible (target ${postTargetId})`, () =>
+        db.activityLog.create({
+          data: {
+            userId: target.post.userId,
+            entityType: "PostTarget",
+            entityId: postTargetId,
+            action: "youtube_scheduled",
+            detail: { postId: target.postId, videoId: result.platformPostId, publishAt: publishAt.toISOString(), delivery },
+          },
+        })
+      );
       // Vérification de la publication 1 min après l'heure prévue (la réconciliation sert de filet).
-      await enqueueYouTubeConfirmation(postTargetId, result.platformPostId, new Date(scheduledOnYouTube.getTime() + CONFIRM_DELAY_MS)).catch(
+      await enqueueYouTubeConfirmation(postTargetId, result.platformPostId, new Date(publishAt.getTime() + CONFIRM_DELAY_MS)).catch(
         (err) => console.error(`[publish-job] vérification de la publication YouTube non programmée (target ${postTargetId})`, err)
       );
       // Miniature : posée dès que YouTube a traité la vidéo, donc bien avant sa publication.
@@ -302,16 +451,11 @@ async function processTarget(postTargetId: string): Promise<void> {
       return; // la publication et ses suites seront constatées à l'heure prévue
     }
 
-    await db.postTarget.update({
-      where: { id: postTargetId },
-      data: {
-        status: "PUBLISHED",
-        platformPostId: result.platformPostId,
-        platformPostUrl: result.platformPostUrl,
-        publishedAt: new Date(),
-        errorCode: null,
-        errorMessage: null,
-      },
+    await recordDelivery(postTargetId, {
+      status: "PUBLISHED",
+      platformPostId: result.platformPostId,
+      platformPostUrl: result.platformPostUrl,
+      publishedAt: new Date(),
     });
 
     // Miniature personnalisée (§37) : posée dès que YouTube a fini de traiter la vidéo (avant, il la
@@ -325,25 +469,61 @@ async function processTarget(postTargetId: string): Promise<void> {
     // publique (Worker Cloudflare). Vidéos : avancement noté à chaque étape, jamais de republication.
     const pageId = target.socialAccount.platformAccountId;
     delivery = mediaUrlDelivery(mediaWorkerEnabled());
+    // Photos et vidéo classique sont publiées en UN appel, que Facebook ne permet pas de vérifier après
+    // coup : trace avant, effacée sur un refus net. Sans réponse claire, l'utilisateur vérifie.
+    if (trace && !fbProgress) throw new UnverifiedPublishError("publication Facebook interrompue avant sa réponse", false);
+    let sending = false;
+    const markSending = async () => {
+      refuseIfLate();
+      await savePublishTrace(postTargetId, { kind: "facebook", startedAt: new Date().toISOString() });
+      sending = true;
+    };
+    const publishOnce = async <T,>(call: () => Promise<T>): Promise<T> => {
+      try {
+        return await call();
+      } catch (err) {
+        if (!sending) throw err;
+        if (!isClearRefusal(err)) throw new UnverifiedPublishError(err instanceof Error ? err.message : String(err), false);
+        await savePublishTrace(postTargetId, null);
+        throw err;
+      }
+    };
     let objectId: string;
     if (target.contentType === "FACEBOOK_REEL" || target.contentType === "FACEBOOK_VIDEO") {
       const isReel = target.contentType === "FACEBOOK_REEL";
       const fileUrl = getPublicMediaUrl(orderedMedia[0].storageKey);
       objectId = await deliverFacebookVideo({
         existing: readFacebookProgress(target.platformOptions),
-        start: () => (isReel ? startFacebookReel(pageId, accessToken) : publishFacebookVideoFromUrl(pageId, accessToken, fileUrl, caption)),
+        start: () => {
+          refuseIfLate();
+          if (isReel) return startFacebookReel(pageId, accessToken);
+          return publishOnce(async () => {
+            await markSending();
+            return publishFacebookVideoFromUrl(pageId, accessToken, fileUrl, caption);
+          });
+        },
         ...(isReel
           ? {
               upload: (videoId: string) => uploadFacebookReelFromUrl(videoId, accessToken, fileUrl),
-              finish: (videoId: string) => finishFacebookReel(pageId, accessToken, videoId, caption),
+              finish: (videoId: string) => {
+                refuseIfLate();
+                return finishFacebookReel(pageId, accessToken, videoId, caption);
+              },
               alreadyPublishing: (videoId: string) => facebookReelPublishRequested(videoId, accessToken),
             }
           : {}),
         save: async (progress) => {
-          await db.postTarget.update({
-            where: { id: postTargetId },
-            data: { platformOptions: withFacebookProgress(target.platformOptions, progress) as Prisma.InputJsonObject },
-          });
+          try {
+            await db.postTarget.update({
+              where: { id: postTargetId },
+              // L'identifiant de la vidéo prend le relais de la trace.
+              data: { platformOptions: withFacebookProgress(target.platformOptions, progress) as Prisma.InputJsonObject, publishTrace: Prisma.DbNull },
+            });
+          } catch (err) {
+            // Vidéo classique déjà acceptée par Facebook mais identifiant perdu : plus rien à suivre.
+            if (sending) throw new UnverifiedPublishError(err instanceof Error ? err.message : String(err), false);
+            throw err;
+          }
         },
         waitUntilPublished: (videoId) => waitForFacebookVideo(videoId, accessToken, isReel ? "reel" : "video"),
       });
@@ -352,27 +532,25 @@ async function processTarget(postTargetId: string): Promise<void> {
         orderedMedia.map(async (m) => getPublicMediaUrl(await ensureJpegVersion(m.storageKey, m.mimeType)))
       );
       if (target.contentType === "FACEBOOK_PHOTO") {
-        const photo = await publishFacebookPhoto(pageId, accessToken, imageUrls[0], caption);
+        const photo = await publishOnce(async () => {
+          await markSending();
+          return publishFacebookPhoto(pageId, accessToken, imageUrls[0], caption);
+        });
         objectId = photo.postId ?? photo.photoId;
       } else {
-        objectId = await publishFacebookPhotos(pageId, accessToken, imageUrls, caption);
+        objectId = await publishOnce(() => publishFacebookPhotos(pageId, accessToken, imageUrls, caption, markSending));
       }
     }
     // Lien public : demandé à Facebook ; à défaut, adresse construite (la publication est faite, un lien
     // illisible ne doit jamais la faire passer pour un échec).
     const permalink = await fetchFacebookPermalink(objectId, accessToken).catch(() => null);
-    await db.postTarget.update({
-      where: { id: postTargetId },
-      data: {
-        status: "PUBLISHED",
-        platformPostId: objectId,
-        platformPostUrl:
-          permalink ??
-          (target.contentType === "FACEBOOK_REEL" ? `https://www.facebook.com/reel/${objectId}` : `https://www.facebook.com/${objectId}`),
-        publishedAt: new Date(),
-        errorCode: null,
-        errorMessage: null,
-      },
+    await recordDelivery(postTargetId, {
+      status: "PUBLISHED",
+      platformPostId: objectId,
+      platformPostUrl:
+        permalink ??
+        (target.contentType === "FACEBOOK_REEL" ? `https://www.facebook.com/reel/${objectId}` : `https://www.facebook.com/${objectId}`),
+      publishedAt: new Date(),
     });
   } else {
     // TikTok (vidéo ou photo) : seul le mode brouillon (inbox) est supporté tant que l'app n'est pas
@@ -383,13 +561,19 @@ async function processTarget(postTargetId: string): Promise<void> {
     let receivedBytes: number | undefined;
     await deliverTikTokDraft({
       existingPublishId: target.tiktokPublishId,
-      start: () =>
-        isVideo
-          ? // Worker Cloudflare actif : TikTok vient chercher la vidéo (§36), sinon envoi par morceaux depuis Render.
-            mediaWorkerEnabled()
+      start: async () => {
+        refuseIfLate();
+        if (isVideo) {
+          // Worker Cloudflare actif : TikTok vient chercher la vidéo (§36), sinon envoi par morceaux depuis Render.
+          return mediaWorkerEnabled()
             ? startTikTokDraftVideoFromUrl(accessToken, getPublicMediaUrl(orderedMedia[0].storageKey))
-            : startTikTokDraftVideo(accessToken, orderedMedia[0].storageKey, orderedMedia[0].sizeBytes, orderedMedia[0].mimeType)
-          : startTikTokDraftPhoto(accessToken, orderedMedia.map((m) => getPublicMediaUrl(m.storageKey))),
+            : startTikTokDraftVideo(accessToken, orderedMedia[0].storageKey, orderedMedia[0].sizeBytes, orderedMedia[0].mimeType);
+        }
+        // TikTok refuse le PNG : copie JPEG, comme pour Instagram. Une image à la fois (jusqu'à 35, 512 Mo de RAM).
+        const urls: string[] = [];
+        for (const m of orderedMedia) urls.push(getPublicMediaUrl(await ensureJpegVersion(m.storageKey, m.mimeType)));
+        return startTikTokDraftPhoto(accessToken, urls);
+      },
       savePublishId: async (publishId) => {
         await db.postTarget.update({
           where: { id: postTargetId },
@@ -403,7 +587,7 @@ async function processTarget(postTargetId: string): Promise<void> {
 
     await db.postTarget.update({
       where: { id: postTargetId },
-      data: { status: "SENT_TO_INBOX", publishedAt: new Date(), errorCode: null, errorMessage: null },
+      data: { status: "SENT_TO_INBOX", publishedAt: new Date(), ...NOTHING_PENDING },
     });
     if (isVideo) {
       const reception = tiktokReception(receivedBytes, orderedMedia[0].sizeBytes);
@@ -422,33 +606,46 @@ async function processTarget(postTargetId: string): Promise<void> {
   });
 }
 
+/**
+ * Note l'échec d'une cible. Renvoie false, sans rien écrire, si elle n'est plus en cours : déjà en ligne
+ * (l'erreur est arrivée après la publication), déjà conclue ou supprimée — la remettre en cours la ferait
+ * republier. `from` : la vérification des vidéos programmées chez YouTube part de PLATFORM_SCHEDULED.
+ */
 export async function markFailure(
   postTargetId: string,
   idempotencyKey: string,
   isTerminal: boolean,
   code: string,
   message: string,
-  rawError: string
-) {
-  await db.postTarget.update({
-    where: { id: postTargetId },
+  rawError: string,
+  from: PostTargetStatus[] = ["PENDING", "PROCESSING"]
+): Promise<boolean> {
+  const updated = await db.postTarget.updateMany({
+    where: { id: postTargetId, status: { in: from } },
     data: { status: isTerminal ? "FAILED" : "PROCESSING", errorCode: code, errorMessage: message },
   });
+  if (updated.count === 0) {
+    console.error(`[publish-job] erreur sans effet sur la cible ${postTargetId}, déjà résolue (${code}) : ${rawError}`);
+    return false;
+  }
   await db.publishJob.update({
     where: { idempotencyKey },
     data: { attempt: { increment: 1 }, lastError: message, state: isTerminal ? "FAILED" : "ACTIVE" },
   }).catch(() => {}); // le PublishJob peut avoir été supprimé entre-temps (annulation) — sans conséquence.
 
   if (isTerminal) {
-    const target = await db.postTarget.findUnique({ where: { id: postTargetId }, include: { post: true } });
-    if (target) {
-      await recomputePostStatus(target.postId);
-      // Règle d'ingénierie n°4 : un problème de token/bannissement met le compte en pause
-      // jusqu'à reconnexion manuelle — jamais de retry silencieux sur un compte cassé.
-      if (needsReauth(code)) {
-        await db.socialAccount.update({ where: { id: target.socialAccountId }, data: { status: "NEEDS_REAUTH" } });
-      }
-      await db.activityLog.create({
+    const target = await db.postTarget.findUnique({ where: { id: postTargetId }, include: { post: true, socialAccount: true } });
+    if (!target) return true;
+    await bestEffort(`statut du post ${target.postId} non recalculé`, () => recomputePostStatus(target.postId));
+    // Règle d'ingénierie n°4 : un problème de token/bannissement met le compte en pause
+    // jusqu'à reconnexion manuelle — jamais de retry silencieux sur un compte cassé.
+    if (needsReauth(code)) {
+      await bestEffort(`compte non marqué à reconnecter (target ${postTargetId})`, () =>
+        db.socialAccount.update({ where: { id: target.socialAccountId }, data: { status: "NEEDS_REAUTH" } })
+      );
+    }
+    await bestEffort(`journal impossible (target ${postTargetId})`, () =>
+      db.activityLog.create({
         data: {
           userId: target.post.userId,
           entityType: "PostTarget",
@@ -458,18 +655,27 @@ export async function markFailure(
           // indispensable pour diagnostiquer un 1er run réel ; l'UI n'affiche que `message` (FR).
           detail: { code, message, rawError, postId: target.postId },
         },
-      });
-    }
-    // P3-6a : lien direct vers le post pour corriger depuis la notif (best-effort ; `target` peut être
-    // null si la cible a disparu entre-temps, auquel cas on omet simplement le lien).
-    const link = target ? `\n\n${appUrl()}/composer/${target.postId}` : "";
-    await notifyTelegram(`⚠️ Publication échouée (${code})\n${message}${link}`);
+      })
+    );
+    // P3-6a : lien direct vers le post pour corriger depuis la notif.
+    const excerpt = captionExcerpt(target.captionOverride ?? target.post.caption, 60);
+    await bestEffort("notification d'échec impossible", () =>
+      notifyTelegram(
+        `⚠️ Publication échouée (${accountLine(target.platform, target.socialAccount)})\n` +
+          `${excerpt ? `« ${excerpt} »\n` : ""}${message}\n\n${appUrl()}/composer/${target.postId}`,
+        { userId: target.post.userId }
+      )
+    );
   } else {
     // Échec transitoire (retry en cours) : pas d'ActivityLog utilisateur, mais on trace côté serveur
     // pour ne pas perdre la cause des tentatives intermédiaires.
     console.error(`[publish-job] échec transitoire ${code} sur target ${postTargetId} : ${rawError}`);
   }
+  return true;
 }
+
+/** Cibles en cours dans CE process : pg-boss relance un job trop long alors que le premier tourne encore. */
+const running = new Set<string>();
 
 export async function handlePublishBatch(
   jobs: JobWithMetadata<PublishJobData>[]
@@ -477,32 +683,29 @@ export async function handlePublishBatch(
   const job = jobs[0];
   const { postTargetId, idempotencyKey } = job.data;
   const isLastAttempt = job.retryCount >= job.retryLimit;
+  if (running.has(postTargetId)) return [{ id: job.id, status: "failed" }];
 
+  running.add(postTargetId);
   try {
-    await db.publishJob.update({ where: { idempotencyKey }, data: { state: "ACTIVE" } }).catch(() => {});
-    await processTarget(postTargetId);
-    await db.publishJob.update({ where: { idempotencyKey }, data: { state: "COMPLETED" } }).catch(() => {});
+    // Un PublishJob déjà conclu en échec (réconciliation) le reste : cette relance ne fera rien.
+    const setState = (state: "ACTIVE" | "COMPLETED") =>
+      db.publishJob.updateMany({ where: { idempotencyKey, state: { not: "FAILED" } }, data: { state } }).catch(() => {});
+    await setState("ACTIVE");
+    await processTarget(postTargetId, idempotencyKey);
+    await setState("COMPLETED");
     return [{ id: job.id, status: "completed" }];
   } catch (err) {
     const rawError = err instanceof Error ? err.message : String(err);
     const target = await db.postTarget.findUnique({ where: { id: postTargetId } });
-    const classified =
-      target?.platform === "TIKTOK"
-        ? classifyTikTokError(err)
-        : target?.platform === "YOUTUBE"
-          ? classifyYouTubeError(err)
-          : target?.platform === "FACEBOOK"
-            ? classifyFacebookError(err)
-            : classifyInstagramError(err);
+    const classified = classifyPublishError(target?.platform, err, isLastAttempt);
 
     // Brouillon TikTok transmis mais pas encore confirmé à la dernière tentative : ce n'est PAS un échec
     // (TikTok peut encore le livrer) — la cible reste en cours et la réconciliation reprend la
     // vérification du même publish_id toutes les 5 min, jusqu'à 2 h (CLAUDE.md §27).
     if (classified.code === "tt_processing" && isLastAttempt) {
-      await db.postTarget.update({
-        where: { id: postTargetId },
+      await db.postTarget.updateMany({
+        where: { id: postTargetId, status: "PROCESSING" },
         data: {
-          status: "PROCESSING",
           errorCode: "tt_processing",
           errorMessage: "TikTok n'a pas encore confirmé le brouillon — vérification automatique toutes les 5 min (jusqu'à 2 h).",
         },
@@ -515,8 +718,11 @@ export async function handlePublishBatch(
     }
 
     const isTerminal = classified.errorClass !== "transient" || isLastAttempt;
-    await markFailure(postTargetId, idempotencyKey, isTerminal, classified.code, classified.message, rawError);
+    const noted = await markFailure(postTargetId, idempotencyKey, isTerminal, classified.code, classified.message, rawError);
+    if (!noted) return [{ id: job.id, status: "completed" }];
 
     return [{ id: job.id, status: isTerminal ? "deadletter" : "failed" }];
+  } finally {
+    running.delete(postTargetId);
   }
 }

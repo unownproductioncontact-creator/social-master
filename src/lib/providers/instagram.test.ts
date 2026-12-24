@@ -4,8 +4,10 @@ import {
   exchangeCodeForShortLivedToken,
   fetchInstagramProfile,
   createMediaContainer,
-  publishInstagramMedia,
-  publishInstagramCarousel,
+  prepareInstagramMedia,
+  prepareInstagramCarousel,
+  publishContainer,
+  fetchMediaPermalink,
   getContentPublishingLimit,
   listInstagramMediaPage,
   fetchInstagramMediaInsights,
@@ -114,13 +116,17 @@ describe("Publication média unique", () => {
       return res({}, false, 500);
     });
 
-    const r = await publishInstagramMedia(
+    const { containerId } = await prepareInstagramMedia(
       { igUserId: "ig", accessToken: "t", caption: "hey", mediaType: "REELS", mediaUrl: "https://m/v.mp4" },
       1, // pollIntervalMs = 1 ms pour le test
       5000
     );
-    expect(r.platformPostId).toBe("media_final");
-    expect(r.platformPostUrl).toBe("https://instagram.com/p/x");
+    // Prêt, mais rien n'est publié : c'est ici que le worker note le conteneur (publish-trace.ts).
+    expect(containerId).toBe("container_1");
+    expect(calls.some((c) => c.url.includes("/media_publish"))).toBe(false);
+    const mediaId = await publishContainer("ig", containerId, "t");
+    expect(mediaId).toBe("media_final");
+    expect(await fetchMediaPermalink(mediaId, "t")).toBe("https://instagram.com/p/x");
     expect(statusCalls).toBeGreaterThanOrEqual(2);
     // Le container Reel porte bien media_type REELS + video_url.
     const containerPost = calls.find((c) => c.method === "POST" && c.body?.get("media_type") === "REELS");
@@ -135,7 +141,7 @@ describe("Publication média unique", () => {
       return res({}, false, 500);
     });
     await expect(
-      publishInstagramMedia(
+      prepareInstagramMedia(
         { igUserId: "ig", accessToken: "t", caption: "x", mediaType: "REELS", mediaUrl: "https://m/v.mp4" },
         1,
         5000
@@ -193,7 +199,7 @@ describe("Publication média unique", () => {
 });
 
 describe("Carrousel", () => {
-  it("enfants (is_carousel_item) → parent (CAROUSEL + children CSV) → publish", async () => {
+  it("enfants (is_carousel_item) → parent (CAROUSEL + children CSV), prêt à publier", async () => {
     const posts: URLSearchParams[] = [];
     mockFetch((url, init) => {
       const method = init?.method ?? "GET";
@@ -207,7 +213,7 @@ describe("Carrousel", () => {
       return res({}, false, 500);
     });
 
-    const r = await publishInstagramCarousel(
+    const parentId = await prepareInstagramCarousel(
       "ig",
       "t",
       "cap",
@@ -219,7 +225,7 @@ describe("Carrousel", () => {
       5000,
       ["collab.un"]
     );
-    expect(r.platformPostId).toBe("carousel_final");
+    expect(parentId).toBe("cont_3");
     // Les 2 enfants portent is_carousel_item=true, sans collaborateurs.
     const children = posts.filter((p) => p.get("is_carousel_item") === "true");
     expect(children).toHaveLength(2);
@@ -231,10 +237,33 @@ describe("Carrousel", () => {
     expect(JSON.parse(parent!.get("collaborators")!)).toEqual(["collab.un"]);
   });
 
+  it("dix vidéos lentes : l'attente est bornée pour TOUT le carrousel, pas vidéo par vidéo", async () => {
+    mockFetch((url, init) => ((init?.method ?? "GET") === "POST" ? res({ id: "c" }) : res({ status_code: "IN_PROGRESS" })));
+    const start = Date.now();
+    await expect(
+      prepareInstagramCarousel("ig", "t", "c", Array.from({ length: 10 }, () => ({ mediaUrl: "u", isVideo: true })), 5, 60)
+    ).rejects.toThrow(/ig_container_timeout/);
+    expect(Date.now() - start).toBeLessThan(400);
+    // Toutes les vidéos sont confiées à Meta avant d'attendre la première.
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(10);
+  });
+
+  it("chaque appel a un délai maximal : une connexion muette ne bloque pas la file", async () => {
+    const signals: unknown[] = [];
+    mockFetch((_url, init) => {
+      signals.push(init?.signal);
+      return res({ id: "m" });
+    });
+    await publishContainer("ig", "c", "t");
+    await createMediaContainer({ igUserId: "ig", accessToken: "t", caption: "c", mediaType: "IMAGE", mediaUrl: "u" });
+    expect(signals).toHaveLength(2);
+    expect(signals.every((s) => s instanceof AbortSignal)).toBe(true);
+  });
+
   it("refuse un carrousel hors bornes 2–10", async () => {
     mockFetch(() => res({ id: "x" }));
     await expect(
-      publishInstagramCarousel("ig", "t", "c", [{ mediaUrl: "u", isVideo: false }], 1, 5000)
+      prepareInstagramCarousel("ig", "t", "c", [{ mediaUrl: "u", isVideo: false }], 1, 5000)
     ).rejects.toThrow(/2 (et|à) 10|entre 2/i);
   });
 });
@@ -280,7 +309,7 @@ describe("Couverture d'un Reel (cover_url, §37)", () => {
 
   it("cover_url envoyé avec le Reel, thumb_offset gardé en repli", async () => {
     graph(() => res({ id: "c1" }));
-    const r = await publishInstagramMedia(
+    const r = await prepareInstagramMedia(
       {
         igUserId: "ig",
         accessToken: "t",
@@ -305,12 +334,12 @@ describe("Couverture d'un Reel (cover_url, §37)", () => {
         ? res({ error: { message: "Invalid parameter", type: "OAuthException", code: 100 } }, false, 400)
         : res({ id: "c2" })
     );
-    const r = await publishInstagramMedia(
+    const r = await prepareInstagramMedia(
       { igUserId: "ig", accessToken: "t", caption: "x", mediaType: "REELS", mediaUrl: "https://w/v.mp4", coverUrl: "https://w/cover.jpg" },
       1,
       5000
     );
-    expect(r.platformPostId).toBe("media_final");
+    expect(r.containerId).toBe("c2");
     expect(r.coverIgnored).toMatch(/\(400\)/);
     const containers = calls.filter((c) => c.method === "POST" && c.body?.get("media_type") === "REELS");
     expect(containers).toHaveLength(2);
@@ -320,7 +349,7 @@ describe("Couverture d'un Reel (cover_url, §37)", () => {
   it("sans couverture, une erreur 4xx du conteneur remonte telle quelle (pas de second essai)", async () => {
     graph(() => res({ error: { message: "Invalid parameter", code: 100 } }, false, 400));
     await expect(
-      publishInstagramMedia({ igUserId: "ig", accessToken: "t", caption: "x", mediaType: "REELS", mediaUrl: "https://w/v.mp4" }, 1, 5000)
+      prepareInstagramMedia({ igUserId: "ig", accessToken: "t", caption: "x", mediaType: "REELS", mediaUrl: "https://w/v.mp4" }, 1, 5000)
     ).rejects.toThrow(/\(400\)/);
     expect(calls.filter((c) => c.method === "POST" && c.body?.get("media_type") === "REELS")).toHaveLength(1);
   });

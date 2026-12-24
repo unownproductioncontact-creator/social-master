@@ -1,7 +1,9 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import type { Platform } from "@/generated/prisma/client";
+import { Prisma, type Platform } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
+import { CHECK_BEFORE_RETRY } from "@/lib/errors";
+import { platformName } from "@/lib/social-accounts";
 import { checkTikTokDraftCapacityAt } from "@/lib/quota";
 import { youtubePrivacyFromOptions } from "@/lib/youtube-options";
 import { schedulesOnYouTube } from "@/lib/youtube-scheduling";
@@ -20,6 +22,26 @@ type SchedulePostResult = { error?: string };
  * plateforme absente de la map retombe sur `scheduledAt` (l'horaire de base du post).
  */
 export type TargetTimes = Partial<Record<Platform, Date>>;
+
+type TargetState = { status: string; errorCode: string | null; platform: Platform };
+
+const isServed = (t: TargetState) => t.status === "PUBLISHED" || t.status === "SENT_TO_INBOX";
+/**
+ * Envoi interrompu, peut-être déjà en ligne : ne repart qu'après « Corriger (repasser en brouillon) »,
+ * geste explicite de l'utilisateur — jamais entraîné par la programmation du reste du post.
+ */
+const mustBeCheckedFirst = (t: TargetState) => t.status === "FAILED" && t.errorCode === CHECK_BEFORE_RETRY;
+
+/** Statuts qu'on peut programmer. Un post SCHEDULED a déjà ses jobs : en ajouter laisserait partir l'ancien. */
+const SCHEDULABLE_STATUSES = ["DRAFT", "FAILED", "PARTIALLY_PUBLISHED"] as const;
+
+/** Refus à montrer tel quel (par opposition à une panne technique). */
+class ScheduleRefusal extends Error {}
+
+const alreadyScheduled = () =>
+  new ScheduleRefusal("Ce post est déjà programmé : utilisez « Modifier l’horaire » (reschedule_post) pour changer sa date.");
+const sendingInProgress = (platform: Platform) =>
+  new ScheduleRefusal(`Envoi en cours vers ${platformName(platform)} : réessayez dans quelques minutes.`);
 
 /**
  * Programme un post : post.status → SCHEDULED + un PublishJob + un job pg-boss PAR plateforme
@@ -47,6 +69,7 @@ export async function schedulePost(
     include: { postTargets: true, postMedia: true },
   });
   if (!post) return { error: "Post introuvable." };
+  if (post.status === "SCHEDULED") return { error: alreadyScheduled().message };
   if (post.postTargets.length === 0) return { error: "Choisissez au moins une plateforme avant de programmer." };
   if (post.postMedia.length === 0) return { error: "Ajoutez un média avant de programmer." };
 
@@ -55,8 +78,15 @@ export async function schedulePost(
   // PENDING (sinon double publication) — cas atteignable en reprogrammant un post partiellement publié.
   // Le worker skippe déjà ces cibles (publish-job.ts:27), mais on ne s'appuie pas dessus.
   const schedulableTargets = post.postTargets.filter(
-    (t) => t.status === "PENDING" || t.status === "FAILED"
+    (t) => (t.status === "PENDING" || t.status === "FAILED") && !mustBeCheckedFirst(t)
   );
+  const toCheck = post.postTargets.find(mustBeCheckedFirst);
+  if (schedulableTargets.length === 0 && toCheck) {
+    const name = platformName(toCheck.platform);
+    return {
+      error: `La publication est peut-être déjà en ligne sur ${name}. Vérifiez sur ${name}, puis repassez le post en brouillon (« Corriger ») avant de le programmer de nouveau.`,
+    };
+  }
   if (schedulableTargets.length === 0) {
     return { error: "Toutes les cibles de ce post sont déjà publiées — rien à programmer." };
   }
@@ -122,10 +152,14 @@ export async function schedulePost(
 
   try {
     await db.$transaction(async (tx) => {
-      await tx.post.update({
-        where: { id: postId },
+      // Conditionnel : de deux demandes simultanées, une seule crée ses jobs.
+      const claimed = await tx.post.updateMany({
+        where: { id: postId, status: { in: [...SCHEDULABLE_STATUSES] } },
         data: { status: "SCHEDULED", scheduledAt, scheduledTz },
       });
+      if (claimed.count === 0) throw alreadyScheduled();
+      // Un job resté en file d'une programmation précédente ne retrouve plus son PublishJob : il ne publie rien.
+      await tx.publishJob.deleteMany({ where: { postTargetId: { in: schedulableTargets.map((t) => t.id) } } });
 
       for (const target of schedulableTargets) {
         const idempotencyKey = randomUUID();
@@ -151,6 +185,9 @@ export async function schedulePost(
           data: {
             status: "PENDING",
             scheduledAt: targetTime,
+            errorCode: null,
+            errorMessage: null,
+            publishTrace: Prisma.DbNull,
             tiktokPublishId: null,
             tiktokUploadedAt: null,
             platformPostId: null,
@@ -174,6 +211,7 @@ export async function schedulePost(
       }
     });
   } catch (err) {
+    if (err instanceof ScheduleRefusal) return { error: err.message };
     const message = err instanceof Error ? err.message : "Erreur inconnue";
     return { error: `Échec de la programmation : ${message}` };
   }
@@ -189,7 +227,10 @@ export async function schedulePost(
  * telles quelles — statut, `platformPostId`, `platformPostUrl`, `publishedAt` intacts. Sans ce filtre,
  * « repasser en brouillon pour corriger » un post partiellement publié effacerait l'historique de la
  * cible réussie ET la ferait republier à la reprogrammation (le pire bug possible, règle n°1). Seules
- * les cibles PENDING/PROCESSING/FAILED sont réinitialisées.
+ * les cibles PENDING/FAILED sont réinitialisées.
+ *
+ * Lève (rien n'est modifié) si une cible est en cours d'envoi : l'annuler laisserait partir une
+ * publication que le post ne connaît plus.
  */
 export async function unschedulePost(postId: string, options?: { keepTargetIds?: readonly string[] }): Promise<void> {
   const boss = getBoss();
@@ -197,6 +238,7 @@ export async function unschedulePost(postId: string, options?: { keepTargetIds?:
   // déplacer sur place (§39) — elle garde son statut, sa vidéo, son job et sa miniature.
   const keep = [...(options?.keepTargetIds ?? [])];
   const notKept = keep.length > 0 ? { id: { notIn: keep } } : {};
+  await refuseIfSending(db, postId);
 
   // Vidéo déjà programmée CHEZ YOUTUBE (§38) : annulée là-bas d'abord (supprimée — elle n'a jamais été
   // publique). Si c'est impossible, l'erreur remonte AVANT toute écriture : la programmation reste
@@ -208,26 +250,19 @@ export async function unschedulePost(postId: string, options?: { keepTargetIds?:
     include: { postTarget: true },
   });
 
-  for (const job of jobs) {
-    if (job.state === "WAITING" || job.state === "ACTIVE") {
-      // Le job pg-boss a été créé avec `id: idempotencyKey` — c'est cette valeur qu'il faut annuler,
-      // pas job.id (l'id Prisma interne).
-      await boss.cancel(PUBLISH_QUEUE, job.idempotencyKey).catch(() => {});
-    }
-  }
-
   await db.$transaction(async (tx) => {
     await tx.publishJob.deleteMany({ where: { postTarget: { postId, ...notKept } } });
     // On ne réinitialise QUE les cibles pas-encore-résolues (≠ PUBLISHED/SENT_TO_INBOX). On remet aussi
     // leur PostTarget.scheduledAt à null : l'horaire effectif n'a de sens que tant que le post est
     // programmé (symétrique de l'écriture dans schedulePost). Les cibles publiées gardent tout.
     await tx.postTarget.updateMany({
-      where: { postId, status: { notIn: ["PUBLISHED", "SENT_TO_INBOX"] }, ...notKept },
+      where: { postId, status: { notIn: ["PUBLISHED", "SENT_TO_INBOX", "PROCESSING"] }, ...notKept },
       data: {
         status: "PENDING",
         scheduledAt: null,
         errorCode: null,
         errorMessage: null,
+        publishTrace: Prisma.DbNull,
         tiktokPublishId: null,
         tiktokUploadedAt: null,
         // Vidéo YouTube annulée ci-dessus (ou en échec) : plus de référence (§38).
@@ -247,7 +282,23 @@ export async function unschedulePost(postId: string, options?: { keepTargetIds?:
       data: { thumbnailStatus: "PENDING", thumbnailError: null, thumbnailSetAt: null },
     });
     await tx.post.update({ where: { id: postId }, data: { status: "DRAFT", scheduledAt: null } });
+    // Relu à la fin : un envoi démarré depuis le premier contrôle annule toute l'opération.
+    await refuseIfSending(tx, postId);
   });
+
+  // Après la transaction : un refus ci-dessus ne doit pas laisser un post programmé sans job.
+  for (const job of jobs) {
+    if (job.state === "WAITING" || job.state === "ACTIVE") {
+      // Le job pg-boss a été créé avec `id: idempotencyKey` — c'est cette valeur qu'il faut annuler,
+      // pas job.id (l'id Prisma interne).
+      await boss.cancel(PUBLISH_QUEUE, job.idempotencyKey).catch(() => {});
+    }
+  }
+}
+
+async function refuseIfSending(client: Pick<Prisma.TransactionClient, "postTarget">, postId: string): Promise<void> {
+  const sending = await client.postTarget.findFirst({ where: { postId, status: "PROCESSING" }, select: { platform: true } });
+  if (sending) throw sendingInProgress(sending.platform);
 }
 
 /**
@@ -257,9 +308,9 @@ export async function unschedulePost(postId: string, options?: { keepTargetIds?:
  *
  * Garde-fous :
  *  - refuse si le post n'est pas `SCHEDULED` ;
- *  - VALIDE la nouvelle date (future, non NaN) AVANT toute écriture : si elle est invalide/passée,
- *    on ne touche à rien et la programmation actuelle reste intacte (pas de unschedule destructif
- *    suivi d'un échec) ;
+ *  - VALIDE la nouvelle date (future, non NaN) et la place chez TikTok AVANT toute écriture : si elle est
+ *    refusée, on ne touche à rien et la programmation actuelle reste intacte (pas de unschedule
+ *    destructif suivi d'un échec) ;
  *  - sous le capot : `unschedulePost` puis `schedulePost` avec les nouveaux horaires (même chemin
  *    transactionnel que le reste — jamais de mutation en place, règle n°2).
  */
@@ -278,6 +329,8 @@ export async function reschedulePost(
   if (post.status !== "SCHEDULED") {
     return { error: "Seul un post programmé peut voir son horaire modifié." };
   }
+  const sending = post.postTargets.find((t) => t.status === "PROCESSING");
+  if (sending) return { error: sendingInProgress(sending.platform).message };
 
   // Décalage de chaque cible pas-encore-publiée par rapport à l'horaire de base ACTUEL (0 si la cible
   // n'a pas d'horaire propre), reporté tel quel autour du nouvel horaire de base → écarts conservés.
@@ -286,7 +339,7 @@ export async function reschedulePost(
   const targetTimes: TargetTimes = {};
   let earliest = Number.POSITIVE_INFINITY;
   for (const target of post.postTargets) {
-    if (target.status === "PUBLISHED" || target.status === "SENT_TO_INBOX") continue;
+    if (isServed(target) || mustBeCheckedFirst(target)) continue;
     const delta = (target.scheduledAt?.getTime() ?? currentBaseMs) - currentBaseMs;
     const newTimeMs = newBaseMs + delta;
     targetTimes[target.platform] = new Date(newTimeMs);
@@ -299,6 +352,13 @@ export async function reschedulePost(
   }
   if (earliest < Date.now() + 60_000) {
     return { error: "La date de programmation doit être au moins 1 minute dans le futur." };
+  }
+
+  const tiktok = post.postTargets.find((t) => t.platform === "TIKTOK" && t.publishMode === "TIKTOK_DRAFT");
+  if (tiktok && targetTimes.TIKTOK) {
+    const depositAt = tiktokDraftTimingFromOptions(tiktok.platformOptions) === "now" ? new Date() : targetTimes.TIKTOK;
+    const capacity = await checkTikTokDraftCapacityAt({ socialAccountId: tiktok.socialAccountId }, depositAt, undefined, postId);
+    if (!capacity.allowed) return { error: capacity.message ?? "Plafond de brouillons TikTok atteint pour cet horaire." };
   }
 
   // §39 : une vidéo déjà programmée chez YouTube est déplacée SUR PLACE (même vidéo, miniature posée dans
@@ -316,30 +376,30 @@ export async function reschedulePost(
       movedIds.push(target.id);
     }
   }
-  const remaining = post.postTargets.filter(
-    (t) => !movedIds.includes(t.id) && t.status !== "PUBLISHED" && t.status !== "SENT_TO_INBOX"
-  );
+  const remaining = post.postTargets.filter((t) => !movedIds.includes(t.id) && !isServed(t) && !mustBeCheckedFirst(t));
   if (remaining.length === 0) {
     await db.post.update({ where: { id: postId }, data: { scheduledAt: newBase, scheduledTz } });
     return {};
   }
 
+  const toCheckIds = post.postTargets.filter(mustBeCheckedFirst).map((t) => t.id);
   try {
-    await unschedulePost(postId, { keepTargetIds: movedIds });
+    await unschedulePost(postId, { keepTargetIds: [...movedIds, ...toCheckIds] });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Reprogrammation impossible.";
     return { error: movedIds.length > 0 ? `${message} (la vidéo YouTube, elle, est déjà au nouvel horaire)` : message };
   }
   const result = await schedulePost(postId, newBase, scheduledTz, targetTimes);
-  if (result.error && movedIds.length > 0) {
+  if (!result.error) return result;
+  if (movedIds.length > 0) {
     // Le post vient de repasser en brouillon : la vidéo déplacée ne doit pas partir seule à la nouvelle heure.
     try {
-      await unschedulePost(postId);
+      await unschedulePost(postId, { keepTargetIds: toCheckIds });
     } catch {
       return {
-        error: `${result.error} — attention : la vidéo reste programmée chez YouTube ; annulez-la (« Annuler la programmation ») ou supprimez-la dans YouTube Studio.`,
+        error: `${result.error} — le post est repassé en brouillon, mais attention : la vidéo reste programmée chez YouTube ; annulez-la (« Annuler la programmation ») ou supprimez-la dans YouTube Studio.`,
       };
     }
   }
-  return result;
+  return { error: `${result.error} — le post est repassé en brouillon : il ne partira pas tant que vous ne l’aurez pas programmé de nouveau.` };
 }

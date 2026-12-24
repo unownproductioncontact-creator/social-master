@@ -129,7 +129,9 @@ export async function checkTikTokDraftCapacity(
 export async function getTikTokDraftEventTimes(
   scope: TikTokDraftScope,
   rangeStart: Date,
-  rangeEnd: Date
+  rangeEnd: Date,
+  /** Post à ne pas compter : celui qu'on déplace occupe encore sa place à l'ancien horaire. */
+  exceptPostId?: string
 ): Promise<number[]> {
   const accountFilter =
     "socialAccountId" in scope
@@ -140,6 +142,7 @@ export async function getTikTokDraftEventTimes(
     platform: "TIKTOK" as const,
     publishMode: "TIKTOK_DRAFT" as const,
     ...accountFilter,
+    ...(exceptPostId ? { postId: { not: exceptPostId } } : {}),
   };
 
   const upcoming = await db.publishJob.findMany({
@@ -178,13 +181,15 @@ export async function getTikTokDraftEventTimes(
 export async function checkTikTokDraftCapacityAt(
   scope: TikTokDraftScope,
   candidateTime: Date,
-  windowMs: number = TIKTOK_WINDOW_MS
+  windowMs: number = TIKTOK_WINDOW_MS,
+  exceptPostId?: string
 ): Promise<TikTokDraftCapacity> {
   const candidateMs = candidateTime.getTime();
   const existing = await getTikTokDraftEventTimes(
     scope,
     new Date(candidateMs - windowMs),
-    new Date(candidateMs + windowMs)
+    new Date(candidateMs + windowMs),
+    exceptPostId
   );
 
   const busiest = maxCountInSlidingWindow([...existing, candidateMs], windowMs);
