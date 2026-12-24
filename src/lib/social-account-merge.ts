@@ -52,6 +52,8 @@ export async function mergeReplacedTikTokAccount(
             username: fresh.username,
             displayName: fresh.displayName,
             label: old.label ?? fresh.label,
+            // La ligne supprimée était peut-être le compte principal choisi : le choix suit le compte.
+            isPrincipal: old.isPrincipal || fresh.isPrincipal,
             avatarUrl: fresh.avatarUrl,
             accountType: fresh.accountType,
             accessTokenEnc: fresh.accessTokenEnc,

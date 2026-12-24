@@ -204,7 +204,7 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
       const [accounts, upcoming, scheduled72h, published30d, failedTargets, tiktokToFinalize, drafts] = await db.$transaction([
         db.socialAccount.findMany({
           where: { userId },
-          select: { id: true, platform: true, username: true, label: true, createdAt: true, status: true, tokenExpiresAt: true },
+          select: { id: true, platform: true, username: true, label: true, isPrincipal: true, createdAt: true, status: true, tokenExpiresAt: true },
         }),
         db.post.findMany({
           where: { userId, status: "SCHEDULED", scheduledAt: { gte: now } },
@@ -1005,7 +1005,7 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
     async ({ account: accountRef }) => {
       const igAccounts = await db.socialAccount.findMany({
         where: { userId, platform: "INSTAGRAM" },
-        select: { id: true, platform: true, username: true, label: true, createdAt: true, status: true, grantedScopes: true },
+        select: { id: true, platform: true, username: true, label: true, isPrincipal: true, createdAt: true, status: true, grantedScopes: true },
       });
       const account = accountRef ? matchAccountRef(igAccounts, "INSTAGRAM", accountRef) : accountsOf(igAccounts, "INSTAGRAM")[0];
       if (!account) {

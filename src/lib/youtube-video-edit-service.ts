@@ -161,8 +161,8 @@ export async function listYouTubeVideosForUser(
   limit: number,
   accountRef?: string
 ): Promise<{ error?: string; videos?: Array<YouTubeVideoDetails & { postId?: string }>; channel?: string; editScope?: EditScope }> {
-  const accounts = await db.socialAccount.findMany({ where: { userId, platform: "YOUTUBE" }, orderBy: { createdAt: "asc" } });
-  // Chaîne demandée (plusieurs chaînes possibles, §44), sinon la principale (la plus ancienne).
+  const accounts = await db.socialAccount.findMany({ where: { userId, platform: "YOUTUBE" }, orderBy: [{ isPrincipal: "desc" }, { createdAt: "asc" }] });
+  // Chaîne demandée (plusieurs chaînes possibles, §44), sinon la principale.
   const account = accountRef ? matchAccountRef(accounts, "YOUTUBE", accountRef) : accounts[0];
   if (!account) {
     return { error: accountRef ? `Aucune chaîne YouTube « ${accountRef} » (page Connexions).` : "Aucune chaîne YouTube connectée (page Connexions)." };

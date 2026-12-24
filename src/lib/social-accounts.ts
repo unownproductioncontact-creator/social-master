@@ -9,6 +9,9 @@ export type AccountLike = {
   platform: string;
   username: string;
   label: string | null;
+  /** Choisi par l'utilisateur (« Définir comme principal »). Obligatoire ici : l'oublier dans un `select`
+   * ferait passer en silence le plus ancien compte pour le principal. */
+  isPrincipal: boolean;
   createdAt: Date;
 };
 
@@ -24,13 +27,13 @@ export function platformName(platform: string): string {
 }
 
 /**
- * Comptes d'un réseau, le PRINCIPAL d'abord : le plus ancien connecté (une reconnexion garde la même ligne,
- * donc sa place). Ordre stable : à date égale, l'identifiant départage.
+ * Comptes d'un réseau, le PRINCIPAL d'abord : celui choisi par l'utilisateur, sinon le plus ancien connecté
+ * (une reconnexion garde la même ligne, donc sa place). Ordre stable : à date égale, l'identifiant départage.
  */
 export function accountsOf<T extends AccountLike>(accounts: readonly T[], platform: string): T[] {
   return accounts
     .filter((a) => a.platform === platform)
-    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
+    .sort((a, b) => Number(b.isPrincipal) - Number(a.isPrincipal) || a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
 }
 
 export function principalAccount<T extends AccountLike>(accounts: readonly T[], platform: string): T | undefined {

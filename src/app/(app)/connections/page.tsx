@@ -4,7 +4,8 @@ import { db } from "@/lib/db";
 import { SocialAccountCard } from "@/components/connections/social-account-card";
 import { editScopeStatus } from "@/lib/youtube-video-edit";
 import { insightsScopeStatus, type InstagramStatsState } from "@/lib/instagram-stats";
-import { accountsOf, tiktokReplacementOf } from "@/lib/social-accounts";
+import { accountFullName, accountsOf, tiktokReplacementOf } from "@/lib/social-accounts";
+import { disconnectImpacts, disconnectNotice } from "@/lib/social-account-disconnect";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { PageHeader } from "@/components/layout/page-header";
 import { CheckCircle2, AlertTriangle } from "lucide-react";
@@ -16,23 +17,26 @@ const PLATFORMS = [
     platform: "INSTAGRAM",
     label: "Instagram",
     connectUrl: "/api/oauth/instagram/start",
+    addUrl: "/api/oauth/instagram/start?another=1",
     addHint:
-      "Instagram connecte le compte ouvert dans ce navigateur : passez d’abord sur l’autre compte dans instagram.com. Il doit être professionnel et ajouté comme testeur Instagram de l’app Meta.",
+      "Instagram vous demande de vous identifier : entrez l’identifiant de l’autre compte. S’il ouvre quand même le mauvais compte, déconnectez-vous sur instagram.com puis recommencez. Le compte doit être professionnel et ajouté comme testeur Instagram de l’app Meta.",
   },
   {
     platform: "TIKTOK",
     label: "TikTok",
     connectUrl: "/api/oauth/tiktok/start",
+    addUrl: "/api/oauth/tiktok/start",
     addHint: "TikTok connecte le compte ouvert dans ce navigateur : passez d’abord sur l’autre compte dans tiktok.com.",
   },
   {
     platform: "YOUTUBE",
     label: "YouTube",
     connectUrl: "/api/oauth/youtube/start",
+    addUrl: "/api/oauth/youtube/start",
     addHint: "Google vous fait choisir le compte ou la chaîne (y compris une chaîne de marque).",
   },
   // Page Facebook (§40) : une seule Page par connexion, pas d'ajout d'une 2e Page pour l'instant.
-  { platform: "FACEBOOK", label: "Facebook", connectUrl: "/api/oauth/facebook/start", addHint: null },
+  { platform: "FACEBOOK", label: "Facebook", connectUrl: "/api/oauth/facebook/start", addUrl: null, addHint: null },
 ] as const;
 
 function noticeFor(account: SocialAccount): string | undefined {
@@ -52,6 +56,10 @@ function noticeFor(account: SocialAccount): string | undefined {
   return undefined;
 }
 
+// L'API confirme la publication même quand personne d'autre ne peut la voir : rien ne le signale ailleurs.
+const FACEBOOK_VISIBILITY_NOTE =
+  "Tant que l’app Meta n’est pas publiée (mode « Live » sur developers.facebook.com), les Reels envoyés d’ici ne sont visibles que par les personnes ayant un rôle dans l’app. À vérifier : ouvrez un Reel dans une fenêtre privée.";
+
 export default async function ConnectionsPage({
   searchParams,
 }: {
@@ -65,8 +73,11 @@ export default async function ConnectionsPage({
     orderBy: { createdAt: "asc" },
   });
 
+  const impacts = await disconnectImpacts(session.userId);
+
   const feedback = params.instagram ?? params.tiktok ?? params.youtube ?? params.facebook;
-  const feedbackIsError = feedback === "error";
+  const otherAccount = feedback === "other_account";
+  const feedbackIsError = feedback === "error" || otherAccount;
 
   return (
     <div className="space-y-4">
@@ -79,14 +90,14 @@ export default async function ConnectionsPage({
         <Alert variant={feedbackIsError ? "destructive" : "default"}>
           {feedbackIsError ? <AlertTriangle className="size-4" /> : <CheckCircle2 className="size-4" />}
           <AlertTitle className="text-[13px]">
-            {feedbackIsError ? "Échec de connexion" : "Compte connecté"}
+            {otherAccount ? "Ce n’est pas le bon compte" : feedbackIsError ? "Échec de connexion" : "Compte connecté"}
           </AlertTitle>
           {params.detail && <AlertDescription className="text-[12.5px]">{params.detail}</AlertDescription>}
         </Alert>
       )}
 
       <div className="grid gap-4 sm:grid-cols-2">
-        {PLATFORMS.map(({ platform, label, connectUrl, addHint }) => {
+        {PLATFORMS.map(({ platform, label, connectUrl, addUrl, addHint }) => {
           const list = accountsOf(accounts, platform);
           const multi = list.length > 1;
           return (
@@ -94,18 +105,27 @@ export default async function ConnectionsPage({
               {list.length === 0 ? (
                 <SocialAccountCard platformLabel={label} connectUrl={connectUrl} account={null} />
               ) : (
-                list.map((account, index) => (
-                  <SocialAccountCard
-                    key={account.id}
-                    platformLabel={label}
-                    connectUrl={connectUrl}
-                    account={account}
-                    notice={noticeFor(account)}
-                    multi={multi}
-                    principal={index === 0}
-                    replaced={Boolean(tiktokReplacementOf(accounts, account.id))}
-                  />
-                ))
+                list.map((account, index) => {
+                  const impact = impacts.get(account.id) ?? { upcoming: 0, onYouTube: 0, drafts: 0, published: 0 };
+                  // Le compte qui deviendrait principal si celui-ci partait.
+                  const next = multi && index === 0 ? accountFullName(list[1]) : undefined;
+                  return (
+                    <SocialAccountCard
+                      key={account.id}
+                      platformLabel={label}
+                      // Plusieurs comptes Instagram : on précise lequel, sinon il reprend celui du navigateur.
+                      connectUrl={multi && platform === "INSTAGRAM" ? `${connectUrl}?account=${account.id}` : connectUrl}
+                      account={account}
+                      notice={noticeFor(account)}
+                      info={platform === "FACEBOOK" ? FACEBOOK_VISIBILITY_NOTE : undefined}
+                      upcoming={impact.upcoming}
+                      disconnectNotice={disconnectNotice(platform, impact, next)}
+                      multi={multi}
+                      principal={index === 0}
+                      replaced={Boolean(tiktokReplacementOf(accounts, account.id))}
+                    />
+                  );
+                })
               )}
               {list.length > 0 && addHint && (
                 <details className="rounded-lg border border-dashed border-border px-3 py-2 text-[12.5px]">
@@ -116,10 +136,11 @@ export default async function ConnectionsPage({
                   <div className="mt-2 space-y-2 text-muted-foreground">
                     <p>{addHint}</p>
                     <p>
-                      Le premier compte connecté reste le principal (utilisé quand un post ne précise rien). Donnez un nom à
-                      chaque compte (ex. « Clips ») pour le choisir dans le composer et avec Claude.
+                      Le premier compte connecté est le principal (utilisé quand un post ne précise rien) tant que vous
+                      n’en choisissez pas un autre avec « Définir comme principal ». Donnez un nom à chaque compte (ex.
+                      « Clips ») pour le choisir dans le composer et avec Claude.
                     </p>
-                    <a href={connectUrl} className="inline-flex items-center gap-1 font-medium text-primary-strong hover:underline">
+                    <a href={addUrl ?? connectUrl} className="inline-flex items-center gap-1 font-medium text-primary-strong hover:underline">
                       Connecter un autre compte {label} →
                     </a>
                   </div>

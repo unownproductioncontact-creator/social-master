@@ -11,6 +11,7 @@ const REAUTH_CODES = new Set([
   "yt_no_channel",
   "fb_token_invalid",
   "fb_permission",
+  "fb_app_blocked",
 ]);
 
 export function needsReauth(code: string): boolean {
@@ -399,6 +400,15 @@ export function classifyFacebookError(err: unknown): ClassifiedError {
   const { code, subcode } = extractMetaError(message);
   if (code === 190 || (subcode !== null && FB_REAUTH_SUBCODES.has(subcode))) {
     return { errorClass: "account_issue", code: "fb_token_invalid", message: "Connexion Facebook expirée — reconnectez votre Page." };
+  }
+  // Compte développeur bloqué par Meta : même code 200 qu'un droit manquant, mais reconnecter ne sert à rien.
+  if (/Cannot call API for app/i.test(message)) {
+    return {
+      errorClass: "account_issue",
+      code: "fb_app_blocked",
+      message:
+        "Meta a bloqué votre compte développeur : faites-le vérifier sur developers.facebook.com (e-mail et téléphone), puis cliquez sur « Vérifier » dans Connexions.",
+    };
   }
   if (code === 10 || (code !== null && code >= 200 && code <= 299)) {
     return {

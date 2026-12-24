@@ -273,6 +273,18 @@ describe("classifyFacebookError (§40)", () => {
     expect(needsReauth("fb_permission")).toBe(true);
   });
 
+  // Texte réel reçu en décembre 2026 : même code 200 qu'un droit manquant, mais reconnecter ne sert à rien.
+  it("compte développeur bloqué par Meta → message dédié, compte signalé", () => {
+    const blocked = classifyFacebookError(
+      new Error(
+        'Facebook 123 a échoué (403): {"error":{"message":"(#200) Cannot call API for app 111 on behalf of user 222","type":"OAuthException","code":200}}'
+      )
+    );
+    expect(blocked).toMatchObject({ code: "fb_app_blocked", errorClass: "account_issue" });
+    expect(blocked.message).toMatch(/developers\.facebook\.com/);
+    expect(needsReauth("fb_app_blocked")).toBe(true);
+  });
+
   it("blocage, doublon, limite de débit, média refusé, inconnu", () => {
     expect(classifyFacebookError(graph(368))).toMatchObject({ code: "fb_blocked", errorClass: "account_issue" });
     expect(needsReauth("fb_blocked")).toBe(false);

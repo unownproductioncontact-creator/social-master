@@ -4,6 +4,7 @@ import * as z from "zod";
 import { revalidatePath } from "next/cache";
 import { verifySession } from "@/lib/dal";
 import { db } from "@/lib/db";
+import { notifyTelegram, setTelegramChat } from "@/lib/telegram";
 
 const UpdateProfileSchema = z.object({
   name: z.string().trim().min(1, { error: "Le nom est requis." }),
@@ -56,4 +57,21 @@ export async function updateMediaRetention(
 
   revalidatePath("/settings");
   return {};
+}
+
+/** Conversation Telegram qui reçoit les alertes de cet utilisateur (vide = retirer). */
+export async function updateTelegramChat(chatId: string): Promise<{ error?: string }> {
+  const session = await verifySession();
+  const result = await setTelegramChat(session.userId, String(chatId ?? ""));
+  if (!result.error) revalidatePath("/settings");
+  return result;
+}
+
+/** Message d'essai : renvoie le vrai résultat donné par Telegram, avec la raison d'un refus. */
+export async function sendTelegramTest(): Promise<{ error?: string }> {
+  const session = await verifySession();
+  const { sent, reason } = await notifyTelegram("✅ Message d'essai de Social Master : vos alertes arrivent bien ici.", {
+    userId: session.userId,
+  });
+  return sent ? {} : { error: reason ?? "Le message n'est pas parti." };
 }

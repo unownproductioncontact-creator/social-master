@@ -14,11 +14,11 @@ import {
 } from "@/lib/social-accounts";
 
 const at = (iso: string) => new Date(iso);
-const main = { id: "yt-main", platform: "YOUTUBE", username: "Pokemoha", label: null, createdAt: at("2026-07-13T10:00:00Z") };
-const clips = { id: "yt-clips", platform: "YOUTUBE", username: "Pokemoha Clips", label: "Clips", createdAt: at("2026-11-13T10:00:00Z") };
-const ig = { id: "ig-main", platform: "INSTAGRAM", username: "moha_pokemoh", label: "Principal", createdAt: at("2026-07-09T10:00:00Z") };
-const igClips = { id: "ig-clips", platform: "INSTAGRAM", username: "pokemoha_clips", label: "Clips", createdAt: at("2026-11-13T11:00:00Z") };
-const fb = { id: "fb", platform: "FACEBOOK", username: "Pokemoha", label: null, createdAt: at("2026-10-20T10:00:00Z") };
+const main = { id: "yt-main", platform: "YOUTUBE", username: "Pokemoha", label: null, isPrincipal: false, createdAt: at("2026-07-13T10:00:00Z") };
+const clips = { id: "yt-clips", platform: "YOUTUBE", username: "Pokemoha Clips", label: "Clips", isPrincipal: false, createdAt: at("2026-11-13T10:00:00Z") };
+const ig = { id: "ig-main", platform: "INSTAGRAM", username: "moha_pokemoh", label: "Principal", isPrincipal: false, createdAt: at("2026-07-09T10:00:00Z") };
+const igClips = { id: "ig-clips", platform: "INSTAGRAM", username: "pokemoha_clips", label: "Clips", isPrincipal: false, createdAt: at("2026-11-13T11:00:00Z") };
+const fb = { id: "fb", platform: "FACEBOOK", username: "Pokemoha", label: null, isPrincipal: false, createdAt: at("2026-10-20T10:00:00Z") };
 const all = [clips, igClips, main, ig, fb];
 
 describe("compte principal", () => {
@@ -26,6 +26,14 @@ describe("compte principal", () => {
     expect(accountsOf(all, "YOUTUBE").map((a) => a.id)).toEqual(["yt-main", "yt-clips"]);
     expect(principalAccount(all, "INSTAGRAM")?.id).toBe("ig-main");
     expect(principalAccount(all, "TIKTOK")).toBeUndefined();
+  });
+
+  it("celui choisi par l'utilisateur passe devant le plus ancien, et devient le compte par défaut", () => {
+    const chosen = [main, ig, igClips, { ...clips, isPrincipal: true }];
+    expect(accountsOf(chosen, "YOUTUBE").map((a) => a.id)).toEqual(["yt-clips", "yt-main"]);
+    expect(matchAccountRef(chosen, "YOUTUBE", "principal")?.id).toBe("yt-clips");
+    expect(resolveAccount(chosen, "YOUTUBE", {})).toMatchObject({ account: { id: "yt-clips" } });
+    expect(principalAccount(chosen, "INSTAGRAM")?.id).toBe("ig-main");
   });
 
   it("à date égale, ordre stable par identifiant", () => {
@@ -110,8 +118,8 @@ describe("choix proposés dans le composer", () => {
 });
 
 describe("compte TikTok remplacé par une nouvelle connexion (§45)", () => {
-  const old = { id: "old", platform: "TIKTOK", username: "Pokemoha", label: null as string | null, createdAt: at("2026-07-08T10:00:00Z"), status: "NEEDS_REAUTH" };
-  const current = { ...old, id: "new", label: "Pokemoha", createdAt: at("2026-12-19T11:40:00Z"), status: "ACTIVE" };
+  const old = { id: "old", platform: "TIKTOK", username: "Pokemoha", label: null as string | null, isPrincipal: false, createdAt: at("2026-07-08T10:00:00Z"), status: "NEEDS_REAUTH" };
+  const current = { ...old, id: "new", label: "Pokemoha", isPrincipal: false, createdAt: at("2026-12-19T11:40:00Z"), status: "ACTIVE" };
   const story = { ...current, id: "story", username: "Pokemon Story", label: null };
 
   it("ancien déconnecté + un seul compte actif du même nom, plus récent → proposé", () => {

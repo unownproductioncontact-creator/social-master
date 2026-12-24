@@ -5,7 +5,9 @@ import { ConfirmDeleteButton } from "@/components/ui/confirm-delete-button";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { PlatformChip } from "@/components/ui/platform-chip";
 import { Input } from "@/components/ui/input";
-import { disconnectSocialAccount, mergeSocialAccount, renameSocialAccount, verifySocialAccount } from "@/lib/actions/social-accounts";
+import { VerifyAccountButton } from "@/components/connections/verify-account-button";
+import { disconnectSocialAccount, mergeSocialAccount, renameSocialAccount, setPrincipalAccount } from "@/lib/actions/social-accounts";
+import { accountFullName } from "@/lib/social-accounts";
 import type { SocialAccountStatus } from "@/generated/prisma/enums";
 import { cn } from "@/lib/utils";
 
@@ -31,6 +33,9 @@ export function SocialAccountCard({
   connectUrl,
   account,
   notice,
+  info,
+  upcoming = 0,
+  disconnectNotice = [],
   multi = false,
   principal = false,
   replaced = false,
@@ -40,9 +45,15 @@ export function SocialAccountCard({
   account: ConnectedAccount | null;
   /** Action recommandée sur un compte actif (ex. autorisation à compléter) : met « Reconnecter » en avant. */
   notice?: string;
+  /** À savoir sur ce compte, sans action à faire ici. */
+  info?: string;
+  /** Publications programmées sur ce compte, annoncées avant de le déconnecter. */
+  upcoming?: number;
+  /** Ce que la déconnexion supprime, une phrase par ligne. */
+  disconnectNotice?: string[];
   /** Plusieurs comptes sur ce réseau (§44) : nom du compte mis en avant + champ pour le nommer. */
   multi?: boolean;
-  /** Compte principal du réseau (le plus ancien) : utilisé quand un post ne précise pas de compte. */
+  /** Compte principal du réseau : utilisé quand un post ne précise pas de compte. */
   principal?: boolean;
   /** Compte déconnecté qu'une nouvelle connexion du même nom a remplacé (§45) : fusion proposée. */
   replaced?: boolean;
@@ -83,16 +94,7 @@ export function SocialAccountCard({
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <form
-                action={async () => {
-                  "use server";
-                  await verifySocialAccount(account.id);
-                }}
-              >
-                <Button type="submit" variant="outline" size="sm" className="text-[12.5px]">
-                  Vérifier
-                </Button>
-              </form>
+              <VerifyAccountButton accountId={account.id} />
               {/* Relancer le flow OAuth sur un compte existant répare sans perte : le callback fait un
                   upsert (id conservé), tout l'historique de publications reste intact. Mis en avant
                   (variant default) quand une action est nécessaire, discret sinon. */}
@@ -106,11 +108,16 @@ export function SocialAccountCard({
                 Reconnecter
               </a>
               <ConfirmDeleteButton
-                onConfirm={disconnectSocialAccount.bind(null, account.id)}
-                title={`Déconnecter ${platformLabel} ?`}
-                description="Le compte et tout son historique de publications dans Social Master (y compris les posts déjà publiés et leurs liens) seront définitivement supprimés. Pour réparer une connexion expirée, utilisez plutôt “Reconnecter”."
+                onConfirm={disconnectSocialAccount.bind(null, account.id, upcoming)}
+                title={`Déconnecter ${platformLabel} ${accountFullName({ ...account, label: account.label ?? null, platform: platformKey })} ?`}
+                description={disconnectNotice.map((line) => (
+                  <span key={line} className="mb-2 block last:mb-0">
+                    {line}
+                  </span>
+                ))}
                 triggerLabel="Déconnecter"
                 confirmLabel="Déconnecter"
+                pendingLabel="Déconnexion…"
                 successMessage="Compte déconnecté."
                 triggerClassName="text-[12.5px]"
               />
@@ -118,6 +125,21 @@ export function SocialAccountCard({
           </div>
           {notice && account.status === "ACTIVE" && (
             <p className="text-[12.5px] text-amber-700 dark:text-amber-400">{notice}</p>
+          )}
+          {info && <p className="text-[12.5px] text-muted-foreground">{info}</p>}
+          {account.status !== "ACTIVE" && upcoming > 0 && (
+            <p className="text-[12.5px] text-destructive">
+              {upcoming > 1
+                ? `${upcoming} publications programmées sur ce compte risquent d’échouer.`
+                : "1 publication programmée sur ce compte risque d’échouer."}
+            </p>
+          )}
+          {multi && !principal && (
+            <form action={setPrincipalAccount.bind(null, account.id)}>
+              <Button type="submit" variant="outline" size="sm" className="text-[12.5px]">
+                Définir comme principal
+              </Button>
+            </form>
           )}
           {multi && (
             // Nom du compte (§44) : c'est ce nom qu'on donne à Claude (« programme sur Clips ») et qu'affiche le composer.
@@ -158,6 +180,7 @@ export function SocialAccountCard({
           {needsAction && !replaced && (
             <p className="text-[12.5px] text-muted-foreground">
               Reconnexion sans perte : votre historique de publications est conservé.
+              {account.status !== "ACTIVE" && " « Vérifier » affiche la raison exacte."}
             </p>
           )}
         </div>

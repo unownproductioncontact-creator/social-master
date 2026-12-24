@@ -16,6 +16,7 @@ vi.mock("@/worker/boss", () => ({
 
 const { db } = await import("@/lib/db");
 const { saveDraftForUser, schedulePostForUser } = await import("@/lib/post-service");
+const { scheduleManyPosts } = await import("@/lib/bulk-scheduler");
 const { getInstagramStatsForUser } = await import("@/lib/instagram-stats-service");
 const { formatInTimeZone } = await import("date-fns-tz");
 
@@ -146,5 +147,30 @@ describe("statistiques Instagram du bon compte", () => {
     expect((await getInstagramStatsForUser(userId, { accountId: ids.igClips })).account?.id).toBe(ids.igClips);
     expect((await getInstagramStatsForUser(userId, { accountId: "inconnu" })).account?.id).toBe(ids.igMain);
     expect((await getInstagramStatsForUser(userId, { accountRef: "gaming" })).error).toMatch(/Aucun compte Instagram « gaming »/);
+  });
+});
+
+describe("compte principal choisi par l'utilisateur", () => {
+  it("prend la place du plus ancien : brouillon sans compte précisé, statistiques", async () => {
+    await db.socialAccount.updateMany({ where: { id: { in: [ids.ytClips, ids.igClips] } }, data: { isPrincipal: true } });
+    const { postId } = await saveDraftForUser(userId, shortPost());
+    expect(await targetAccount(postId!, "YOUTUBE")).toBe(ids.ytClips);
+    expect(await targetAccount(postId!, "TIKTOK")).toBe(ids.ttMain);
+    expect((await getInstagramStatsForUser(userId)).account?.id).toBe(ids.igClips);
+    await db.socialAccount.updateMany({ where: { userId }, data: { isPrincipal: false } });
+  });
+
+  it("publication en masse : le plafond TikTok est compté sur le compte principal choisi", async () => {
+    await db.socialAccount.update({ where: { id: ids.ttClips }, data: { isPrincipal: true } });
+    const at = new Date(Date.now() + 80 * HOUR);
+    for (let i = 0; i < 5; i++) {
+      const { postId } = await saveDraftForUser(userId, shortPost({ targetYoutube: false, caption: `Lot ${i}` }));
+      await schedulePostForUser(userId, postId!, local(new Date(at.getTime() + i * 60_000)), "Europe/Paris");
+    }
+    const sixth = await scheduleManyPosts(userId, [
+      { mediaAssetIds: [videoId], caption: "Lot 6", platforms: { tiktok: true, instagram: false }, baseTime: at, timing: { mode: "simultaneous" } },
+    ]);
+    expect(sixth.blocked).toBe(true);
+    await db.socialAccount.updateMany({ where: { userId }, data: { isPrincipal: false } });
   });
 });

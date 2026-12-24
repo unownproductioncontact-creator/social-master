@@ -46,6 +46,16 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    // Google laisse décocher chaque accès : l'envoi de vidéos demande l'un de ceux-ci.
+    const scopes = token.scope ? token.scope.split(" ").filter(Boolean) : [];
+    if (scopes.length > 0 && !scopes.some((s) => /\/auth\/youtube(\.upload|\.force-ssl)?$/.test(s))) {
+      return redirectToConnections(
+        req,
+        "error",
+        "Autorisation d'envoyer des vidéos non accordée : recommencez en cochant tous les accès sur l'écran de Google."
+      );
+    }
+
     const channel = await fetchYouTubeChannel(token.access_token);
 
     const accessTokenEnc = encryptToken(token.access_token);
@@ -71,7 +81,7 @@ export async function GET(req: NextRequest) {
       // Access token ~1h. Le refresh token Google n'expire pas en usage régulier (projet en production
       // non vérifiée, cf. §25) → pas de refreshExpiresAt fiable à poser, laissé nul.
       tokenExpiresAt: new Date(now + token.expires_in * 1000),
-      grantedScopes: token.scope ? token.scope.split(" ").filter(Boolean) : [],
+      grantedScopes: scopes,
       status: "ACTIVE" as const,
       lastCheckedAt: new Date(),
     };

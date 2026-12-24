@@ -119,10 +119,10 @@ export async function getInstagramStatsForUser(
 ) {
   const now = opts.now ?? new Date();
   const days = opts.days ?? 30;
-  // Plusieurs comptes Instagram possibles (§44) : le principal (le plus ancien) par défaut.
+  // Plusieurs comptes Instagram possibles (§44) : le principal par défaut.
   const igAccounts = await db.socialAccount.findMany({
     where: { userId, platform: "INSTAGRAM" },
-    select: { id: true, platform: true, username: true, label: true, createdAt: true, status: true, grantedScopes: true, metadata: true },
+    select: { id: true, platform: true, username: true, label: true, isPrincipal: true, createdAt: true, status: true, grantedScopes: true, metadata: true },
   });
   const accountList = accountsOf(igAccounts, "INSTAGRAM");
   let account = accountList.find((a) => a.id === opts.accountId) ?? accountList[0];
