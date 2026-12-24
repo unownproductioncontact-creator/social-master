@@ -1,15 +1,22 @@
 import "server-only";
 import * as z from "zod";
 import { fromZonedTime } from "date-fns-tz";
-import type { Platform } from "@/generated/prisma/client";
+import type { Platform, PostTargetStatus } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { schedulePost, unschedulePost, reschedulePost } from "@/lib/scheduler";
 import { checkInstagramCarouselCompatibility, checkTikTokPhotoCompatibility } from "@/lib/media-validation";
-import { normalizeInstagramCollaborators, validateInstagramCollaborators } from "@/lib/instagram-collaborators";
+import {
+  collaboratorsFromOptions,
+  normalizeInstagramCollaborators,
+  validateInstagramCollaborators,
+} from "@/lib/instagram-collaborators";
+import { coverTimeFromOptions } from "@/lib/instagram-cover";
 import {
   INSTAGRAM_TRIAL_COLLABORATORS_ERROR,
   INSTAGRAM_TRIAL_REEL_ONLY_ERROR,
   INSTAGRAM_TRIAL_STRATEGIES,
+  trialFromOptions,
+  type InstagramTrialStrategy,
 } from "@/lib/instagram-trial";
 import {
   computeFacebookContentType,
@@ -20,11 +27,12 @@ import {
 } from "@/lib/content-type";
 import { SHORTS_THUMBNAIL_DISABLED_MESSAGE, thumbnailApiAllowed } from "@/lib/youtube-thumbnail";
 import { buildTikTokOptions, TIKTOK_DRAFT_TIMINGS, tiktokDraftTimingFromOptions, type TikTokDraftTiming } from "@/lib/tiktok-options";
-import { resolveAccount, type AccountPlatform } from "@/lib/social-accounts";
+import { ACCOUNT_PLATFORMS, platformName, resolveAccount, type AccountPlatform } from "@/lib/social-accounts";
 import {
   buildYouTubeOptions,
   YOUTUBE_PRIVACY_STATUSES,
   youtubePrivacyFromOptions,
+  youtubeTitleFromOptions,
   type YouTubePrivacyStatus,
 } from "@/lib/youtube-options";
 
@@ -35,6 +43,44 @@ import {
  * exportée d'un fichier « use server » devient appelable depuis le navigateur avec n'importe quel
  * userId. Ne fait aucun revalidatePath (à la charge de l'appelant web).
  */
+
+/** Déjà en ligne, ou déposé chez TikTok : terminé, à garder pour l'historique. */
+const SERVED_STATUSES: PostTargetStatus[] = ["PUBLISHED", "SENT_TO_INBOX"];
+/** Cibles qu'un enregistrement de brouillon ne supprime ni ne recrée : terminées, en cours d'envoi, ou déjà
+ * chez YouTube avec une date (la vidéo sortira quoi qu'il arrive en base). */
+const LOCKED_STATUSES: PostTargetStatus[] = [...SERVED_STATUSES, "PROCESSING", "PLATFORM_SCHEDULED"];
+
+export function sendingInProgressMessage(platform: string): string {
+  return `Envoi en cours vers ${platformName(platform)} : réessayez dans quelques minutes.`;
+}
+
+/** Un média pas prêt a encore un type provisoire : le post serait classé « photo » et raté à l'heure dite. */
+function mediaNotReadyError(media: ReadonlyArray<{ status: string; importError: string | null }>): string | null {
+  const blocked = media.find((m) => m.status !== "READY");
+  if (!blocked) return null;
+  return blocked.status === "FAILED"
+    ? `Média inutilisable, import en échec : ${(blocked.importError ?? "raison inconnue").replace(/\.$/, "")}. Importez-le à nouveau.`
+    : "Média pas encore prêt, import en cours : réessayez quand il est terminé.";
+}
+
+/**
+ * Plus rien à publier sur ce post : il redevient une publication terminée, au lieu de rester un brouillon
+ * que rien ne peut plus faire partir. L'horaire, vidé par l'annulation, est repris des cibles : le calendrier
+ * range les posts par `Post.scheduledAt`. Retourne false (et n'écrit rien) s'il reste une cible à traiter.
+ */
+export async function closeFullyPublishedPost(postId: string): Promise<boolean> {
+  const targets = await db.postTarget.findMany({
+    where: { postId },
+    select: { status: true, scheduledAt: true, publishedAt: true },
+  });
+  if (targets.length === 0 || targets.some((t) => !SERVED_STATUSES.includes(t.status))) return false;
+  const times = targets.flatMap((t) => t.scheduledAt ?? t.publishedAt ?? []).map((d) => d.getTime());
+  await db.post.update({
+    where: { id: postId },
+    data: { status: "PUBLISHED", ...(times.length > 0 ? { scheduledAt: new Date(Math.min(...times)) } : {}) },
+  });
+  return true;
+}
 
 const SavePostSchema = z.object({
   postId: z.string().nullish(),
@@ -98,7 +144,22 @@ export async function saveDraftForUser(userId: string, input: SavePostInput): Pr
   }
   const data = parsed.data;
 
-  if (!data.targetInstagram && !data.targetTiktok && !data.targetYoutube && !data.targetFacebook) {
+  const existingPost = data.postId
+    ? await db.post.findUnique({ where: { id: data.postId }, include: { postTargets: true } })
+    : null;
+  if (data.postId && (!existingPost || existingPost.userId !== userId)) {
+    return { error: "Post introuvable." };
+  }
+  if (existingPost && existingPost.status !== "DRAFT") {
+    return { error: "Annulez d'abord la programmation avant de modifier ce post." };
+  }
+  // Ce que le brouillon avait déjà (cibles recréées plus bas) sert quand un champ est absent (§37, §44).
+  const lockedTargets = existingPost?.postTargets.filter((t) => LOCKED_STATUSES.includes(t.status)) ?? [];
+  const previousTargets = existingPost?.postTargets.filter((t) => !LOCKED_STATUSES.includes(t.status)) ?? [];
+  const previous = (platform: Platform) => previousTargets.find((t) => t.platform === platform);
+
+  // Rien de coché est accepté s'il y a déjà une publication : c'est « retirer ce qui reste à publier ».
+  if (!data.targetInstagram && !data.targetTiktok && !data.targetYoutube && !data.targetFacebook && lockedTargets.length === 0) {
     return { error: "Choisissez au moins une plateforme." };
   }
 
@@ -106,6 +167,8 @@ export async function saveDraftForUser(userId: string, input: SavePostInput): Pr
   if (mediaAssets.length !== data.mediaAssetIds.length || mediaAssets.some((m) => m.userId !== userId)) {
     return { error: "Média introuvable." };
   }
+  const notReady = mediaNotReadyError(mediaAssets);
+  if (notReady) return { error: notReady };
   // Conserve l'ordre choisi par l'utilisateur (findMany ne garantit pas l'ordre de la clause `in`).
   const orderedMedia = data.mediaAssetIds.map((id) => mediaAssets.find((m) => m.id === id)!);
   const mediaMeta = orderedMedia.map((m) => ({ isVideo: m.mimeType.startsWith("video/") }));
@@ -149,33 +212,15 @@ export async function saveDraftForUser(userId: string, input: SavePostInput): Pr
     return { error: `Facebook : une vidéo seule, ou de 1 à ${FACEBOOK_PHOTOS_MAX} photos (pas de mélange vidéo + photos).` };
   }
 
-  const existingPost = data.postId
-    ? await db.post.findUnique({ where: { id: data.postId } })
-    : null;
-  if (data.postId && (!existingPost || existingPost.userId !== userId)) {
-    return { error: "Post introuvable." };
-  }
-  if (existingPost && existingPost.status !== "DRAFT") {
-    return { error: "Annulez d'abord la programmation avant de modifier ce post." };
-  }
-
-  // Miniature YouTube / couverture de Reel (§37) et compte de chaque cible (§44) : ce que le brouillon avait
-  // déjà (cibles non publiées, recréées plus bas) sert quand le champ est absent.
-  const previousTargets = existingPost
-    ? await db.postTarget.findMany({
-        where: { postId: existingPost.id, status: { notIn: ["PUBLISHED", "SENT_TO_INBOX"] } },
-        select: { platform: true, coverMediaAssetId: true, platformOptions: true, socialAccountId: true },
-      })
-    : [];
-  const previous = (platform: Platform) => previousTargets.find((t) => t.platform === platform);
-
   // Compte de chaque réseau coché (§44) : plusieurs comptes possibles par réseau, le principal par défaut.
   const accounts = await db.socialAccount.findMany({ where: { userId: userId } });
   const pickAccount = (platform: AccountPlatform) => {
     const resolved = resolveAccount(accounts, platform, {
       accountId: data.accountIds?.[platform],
       accountRef: data.accountRef,
-      previousAccountId: previous(platform)?.socialAccountId,
+      // Déjà publié sur un compte : sans précision c'est de CELUI-LÀ qu'on parle, pas du principal (sinon
+      // une simple retouche ferait partir le post sur une autre chaîne).
+      previousAccountId: (previous(platform) ?? lockedTargets.find((t) => t.platform === platform))?.socialAccountId,
     });
     return "error" in resolved ? { error: resolved.error } : { account: resolved.account };
   };
@@ -254,21 +299,23 @@ export async function saveDraftForUser(userId: string, input: SavePostInput): Pr
     }
   }
 
-  // ANTI-DOUBLE-PUBLICATION (P1-2) : une plateforme qui possède DÉJÀ une cible publiée/inbox sur ce
-  // post est « déjà servie ». On ne doit ni supprimer cette cible (perte d'historique) ni en créer une
-  // nouvelle (republication) — même si la case est encore cochée. Cas atteignable : un post
-  // partiellement publié repassé en brouillon (unschedulePost préserve la cible réussie). Le
-  // deleteMany/createMany ci-dessous ne touche donc que les cibles pas-encore-publiées.
-  const servedPlatforms = new Set<Platform>();
-  if (existingPost) {
-    const publishedTargets = await db.postTarget.findMany({
-      where: { postId: existingPost.id, status: { in: ["PUBLISHED", "SENT_TO_INBOX"] } },
-      select: { platform: true },
-    });
-    for (const t of publishedTargets) servedPlatforms.add(t.platform);
+  // ANTI-DOUBLE-PUBLICATION (P1-2) : un COMPTE qui a déjà une cible verrouillée sur ce post est « déjà
+  // servi » : cette cible n'est ni supprimée (historique) ni recréée (republication), même si la case est
+  // encore cochée. Par compte et non par réseau : publié sur la chaîne principale, le post peut encore
+  // partir sur la chaîne de clips. Cas atteignable : un post partiellement publié repassé en brouillon.
+  const isServed = (platform: AccountPlatform) =>
+    lockedTargets.some((t) => t.platform === platform && t.socialAccountId === accountOf(platform)?.id);
+  if (data.youtubeThumbnailMediaId && isServed("YOUTUBE")) {
+    return { error: "La vidéo YouTube de ce post est déjà chez YouTube : utilisez set_youtube_thumbnail pour changer sa miniature." };
   }
-  if (data.youtubeThumbnailMediaId && servedPlatforms.has("YOUTUBE")) {
-    return { error: "La vidéo YouTube de ce post est déjà publiée : utilisez set_youtube_thumbnail pour changer sa miniature." };
+
+  const checked = ACCOUNT_PLATFORMS.filter((platform) => picks[platform]);
+  if (existingPost && lockedTargets.length > 0 && checked.every(isServed)) {
+    // Plus rien à publier : on retire ce qui restait en attente, sans réécrire la légende ni les médias, qui
+    // sont ceux du contenu déjà en ligne.
+    await db.postTarget.deleteMany({ where: { postId: existingPost.id, status: { notIn: LOCKED_STATUSES } } });
+    await closeFullyPublishedPost(existingPost.id);
+    return { postId: existingPost.id };
   }
 
   const post = await db.$transaction(async (tx) => {
@@ -291,12 +338,9 @@ export async function saveDraftForUser(userId: string, input: SavePostInput): Pr
       data: orderedMedia.map((m, position) => ({ postId: savedPost.id, mediaAssetId: m.id, position })),
     });
 
-    // Ne supprime QUE les cibles pas-encore-résolues : les cibles PUBLISHED/SENT_TO_INBOX sont
-    // conservées telles quelles (historique + anti-republication, cf. servedPlatforms ci-dessus).
-    await tx.postTarget.deleteMany({
-      where: { postId: savedPost.id, status: { notIn: ["PUBLISHED", "SENT_TO_INBOX"] } },
-    });
-    if (data.targetInstagram && instagramAccount && igContentType && !servedPlatforms.has("INSTAGRAM")) {
+    // Les cibles verrouillées sont conservées telles quelles (historique + anti-republication, cf. isServed).
+    await tx.postTarget.deleteMany({ where: { postId: savedPost.id, status: { notIn: LOCKED_STATUSES } } });
+    if (data.targetInstagram && instagramAccount && igContentType && !isServed("INSTAGRAM")) {
       await tx.postTarget.create({
         data: {
           postId: savedPost.id,
@@ -319,7 +363,7 @@ export async function saveDraftForUser(userId: string, input: SavePostInput): Pr
         },
       });
     }
-    if (data.targetTiktok && tiktokAccount && tiktokContentType && !servedPlatforms.has("TIKTOK")) {
+    if (data.targetTiktok && tiktokAccount && tiktokContentType && !isServed("TIKTOK")) {
       await tx.postTarget.create({
         data: {
           postId: savedPost.id,
@@ -333,7 +377,7 @@ export async function saveDraftForUser(userId: string, input: SavePostInput): Pr
         },
       });
     }
-    if (data.targetYoutube && youtubeAccount && youtubeContentType && !servedPlatforms.has("YOUTUBE")) {
+    if (data.targetYoutube && youtubeAccount && youtubeContentType && !isServed("YOUTUBE")) {
       await tx.postTarget.create({
         data: {
           postId: savedPost.id,
@@ -354,7 +398,7 @@ export async function saveDraftForUser(userId: string, input: SavePostInput): Pr
         },
       });
     }
-    if (data.targetFacebook && facebookAccount && facebookContentType && !servedPlatforms.has("FACEBOOK")) {
+    if (data.targetFacebook && facebookAccount && facebookContentType && !isServed("FACEBOOK")) {
       await tx.postTarget.create({
         data: {
           postId: savedPost.id,
@@ -374,17 +418,107 @@ export async function saveDraftForUser(userId: string, input: SavePostInput): Pr
   return { postId: post.id };
 }
 
-export type ServiceResult = { error?: string };
-
-/** Charge un post s'il appartient à `userId` (sinon null). */
-async function ownedPost(userId: string, postId: string) {
-  const post = await db.post.findUnique({ where: { id: postId } });
-  return post && post.userId === userId ? post : null;
-}
+/** Modification partielle d'un brouillon : absent = inchangé, null (ou false, []) = retirer, valeur = poser. */
+export type DraftPatch = {
+  /** Absent = nouveau brouillon. */
+  postId?: string;
+  caption?: string | null;
+  hashtags?: string[] | null;
+  mediaAssetIds?: string[];
+  instagram?: boolean | null;
+  instagramStory?: boolean | null;
+  tiktok?: boolean | null;
+  youtube?: boolean | null;
+  facebook?: boolean | null;
+  youtubeTitle?: string | null;
+  instagramCoverTimeMs?: number | null;
+  instagramCollaborators?: string[] | null;
+  instagramTrial?: InstagramTrialStrategy | null;
+} & Pick<SavePostInput, "youtubeThumbnailMediaId" | "instagramCoverMediaId" | "youtubePrivacy" | "tiktokDraftTiming" | "accountRef">;
 
 /**
- * Programme un brouillon à une heure murale `scheduledAtLocal` (« yyyy-MM-ddTHH:mm ») interprétée
- * dans `timezone` — jamais le fuseau du serveur (UTC en production).
+ * Enregistrement d'un brouillon par le connecteur, qui ne renvoie que ce qu'il change : le reste est repris du
+ * brouillon (sinon corriger une faute effaçait les hashtags, le titre YouTube ou le réel d'essai). L'éditeur
+ * web, lui, envoie toujours l'état complet : il appelle saveDraftForUser directement.
+ */
+export async function saveDraftPatchForUser(userId: string, patch: DraftPatch): Promise<SavePostResult> {
+  const post = patch.postId
+    ? await db.post.findFirst({
+        where: { id: patch.postId, userId },
+        include: { postMedia: { orderBy: { position: "asc" } }, postTargets: true },
+      })
+    : null;
+  if (patch.postId && !post) return { error: "Post introuvable." };
+  if (!post && patch.caption === undefined) return { error: "Indiquez une légende (vide si vous n'en voulez pas)." };
+  const mediaAssetIds = patch.mediaAssetIds ?? post?.postMedia.map((pm) => pm.mediaAssetId) ?? [];
+  if (mediaAssetIds.length === 0) return { error: "Sélectionnez au moins un média." };
+
+  const keep = <T>(value: T | undefined, current: T): T => (value === undefined ? current : value);
+  const open = (platform: Platform) =>
+    post?.postTargets.find((t) => t.platform === platform && !LOCKED_STATUSES.includes(t.status));
+  const instagram = open("INSTAGRAM");
+  const story = Boolean(keep(patch.instagramStory, instagram?.contentType === "STORY" && keep(patch.instagram, true)));
+  const targetInstagram = story || Boolean(keep(patch.instagram, Boolean(instagram)));
+  // Réel d'essai repris seulement si le post va encore sur Instagram.
+  const keptTrial = targetInstagram ? trialFromOptions(instagram?.platformOptions) : null;
+
+  const result = await saveDraftForUser(userId, {
+    postId: post?.id,
+    caption: keep(patch.caption, post?.caption ?? "") ?? "",
+    hashtags: keep(patch.hashtags, post?.hashtags ?? []) ?? [],
+    mediaAssetIds,
+    targetInstagram,
+    targetInstagramStory: story,
+    targetTiktok: Boolean(keep(patch.tiktok, Boolean(open("TIKTOK")))),
+    targetYoutube: Boolean(keep(patch.youtube, Boolean(open("YOUTUBE")))),
+    targetFacebook: Boolean(keep(patch.facebook, Boolean(open("FACEBOOK")))),
+    youtubeTitle: keep(patch.youtubeTitle, youtubeTitleFromOptions(open("YOUTUBE")?.platformOptions)),
+    instagramCoverTimeMs: keep(patch.instagramCoverTimeMs, coverTimeFromOptions(instagram?.platformOptions)),
+    instagramCollaborators: keep(patch.instagramCollaborators, collaboratorsFromOptions(instagram?.platformOptions)),
+    instagramTrial: keep(patch.instagramTrial, keptTrial),
+    // Trois états déjà gérés par saveDraftForUser.
+    instagramCoverMediaId: patch.instagramCoverMediaId,
+    youtubeThumbnailMediaId: patch.youtubeThumbnailMediaId,
+    youtubePrivacy: patch.youtubePrivacy,
+    tiktokDraftTiming: patch.tiktokDraftTiming,
+    accountRef: patch.accountRef,
+  });
+  // Un réel d'essai ne se perd jamais en silence (il partirait à tous les abonnés) : on refuse et on explique.
+  if (result.error === INSTAGRAM_TRIAL_REEL_ONLY_ERROR && patch.instagramTrial === undefined) {
+    return { error: `${result.error} Ce brouillon est prévu en réel d'essai : retirez l'essai pour changer de format.` };
+  }
+  return result;
+}
+
+/** `code` : pour que chaque interface indique son propre chemin (bouton de l'app, outil du connecteur). */
+export type ServiceResult = { error?: string; code?: "already_scheduled" };
+
+/** Charge un post s'il appartient à `userId` (sinon null), avec de quoi décider s'il peut partir ou changer. */
+async function ownedPost(userId: string, postId: string) {
+  return db.post.findFirst({
+    where: { id: postId, userId },
+    include: {
+      postTargets: { select: { platform: true, status: true } },
+      postMedia: { select: { mediaAsset: { select: { status: true, importError: true } } } },
+    },
+  });
+}
+type OwnedPost = NonNullable<Awaited<ReturnType<typeof ownedPost>>>;
+
+/** Annuler ou déplacer un envoi déjà commencé ne l'arrête pas : le contenu sortirait quand même, puis en double. */
+function sendingError(post: OwnedPost): string | null {
+  const sending = post.postTargets.find((t) => t.status === "PROCESSING");
+  return sending ? sendingInProgressMessage(sending.platform) : null;
+}
+
+const departureError = (post: OwnedPost) => sendingError(post) ?? mediaNotReadyError(post.postMedia.map((pm) => pm.mediaAsset));
+
+const ALREADY_PUBLISHED_ERROR = "Ce post est déjà publié. Pour le publier à nouveau, créez un nouveau post.";
+
+/**
+ * Programme un brouillon (ou un post en échec) à une heure murale `scheduledAtLocal` (« yyyy-MM-ddTHH:mm »)
+ * interprétée dans `timezone` — jamais le fuseau du serveur (UTC en production). Un post déjà programmé est
+ * refusé : l'ancien envoi ne serait pas annulé et partirait aussi, à l'ancienne heure.
  */
 export async function schedulePostForUser(
   userId: string,
@@ -392,17 +526,32 @@ export async function schedulePostForUser(
   scheduledAtLocal: string,
   timezone: string
 ): Promise<ServiceResult> {
-  if (!(await ownedPost(userId, postId))) return { error: "Post introuvable." };
+  const post = await ownedPost(userId, postId);
+  if (!post) return { error: "Post introuvable." };
+  if (post.status === "SCHEDULED") {
+    return { error: "Ce post est déjà programmé : modifiez son horaire au lieu de le programmer une seconde fois.", code: "already_scheduled" };
+  }
+  if (post.status === "PUBLISHED") return { error: ALREADY_PUBLISHED_ERROR };
+  const blocked = departureError(post);
+  if (blocked) return { error: blocked };
   const scheduledAt = fromZonedTime(scheduledAtLocal, timezone);
   if (Number.isNaN(scheduledAt.getTime())) return { error: "Date invalide." };
   return schedulePost(postId, scheduledAt, timezone);
 }
 
-/** Publication immédiate d'un BROUILLON (cf. publishPostNowAction). */
+/**
+ * Publication immédiate d'un brouillon, ou de ce qui a échoué dans un post (cf. publishPostNowAction) : seules
+ * les cibles pas encore servies partent. Un post programmé est refusé : son envoi prévu partirait en plus.
+ */
 export async function publishPostNowForUser(userId: string, postId: string, timezone: string): Promise<ServiceResult> {
   const post = await ownedPost(userId, postId);
   if (!post) return { error: "Post introuvable." };
-  if (post.status !== "DRAFT") return { error: "Seul un brouillon peut être publié immédiatement." };
+  if (post.status === "SCHEDULED") {
+    return { error: "Ce post est déjà programmé : annulez d'abord sa programmation, puis publiez-le.", code: "already_scheduled" };
+  }
+  if (post.status === "PUBLISHED") return { error: ALREADY_PUBLISHED_ERROR };
+  const blocked = departureError(post);
+  if (blocked) return { error: blocked };
   return schedulePost(postId, new Date(), timezone, undefined, { immediate: true });
 }
 
@@ -414,12 +563,16 @@ export async function unschedulePostForUser(userId: string, postId: string): Pro
   const post = await ownedPost(userId, postId);
   if (!post) return { error: "Post introuvable." };
   if (post.status === "PUBLISHED") return { error: "Un post déjà publié ne peut pas repasser en brouillon." };
+  const sending = sendingError(post);
+  if (sending) return { error: sending };
   try {
     await unschedulePost(postId);
   } catch (err) {
     // Ex. vidéo programmée chez YouTube impossible à annuler (§38) : rien n'a été modifié.
     return { error: err instanceof Error ? err.message : "Annulation impossible." };
   }
+  // Ex. la vidéo programmée chez YouTube était en fait déjà publique : il ne reste rien à corriger.
+  await closeFullyPublishedPost(postId);
   return {};
 }
 
@@ -430,7 +583,10 @@ export async function reschedulePostForUser(
   scheduledAtLocal: string,
   timezone: string
 ): Promise<ServiceResult> {
-  if (!(await ownedPost(userId, postId))) return { error: "Post introuvable." };
+  const post = await ownedPost(userId, postId);
+  if (!post) return { error: "Post introuvable." };
+  const blocked = departureError(post);
+  if (blocked) return { error: blocked };
   const newBase = fromZonedTime(scheduledAtLocal, timezone);
   if (Number.isNaN(newBase.getTime())) return { error: "Date invalide." };
   return reschedulePost(postId, newBase, timezone);

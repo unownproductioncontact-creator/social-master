@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 import {
   publishPostNowForUser,
   reschedulePostForUser,
-  saveDraftForUser,
+  saveDraftPatchForUser,
   schedulePostForUser,
   unschedulePostForUser,
 } from "@/lib/post-service";
@@ -43,6 +43,7 @@ import {
 import { requestInstagramStats } from "@/lib/instagram-stats-queue";
 import { insightsScopeStatus, RECONNECT_FOR_STATS_MESSAGE, STATS_CAVEATS } from "@/lib/instagram-stats";
 import { accountDisplayName, accountsOf, matchAccountRef, platformName } from "@/lib/social-accounts";
+import { accountWarning } from "@/lib/account-warning";
 
 /**
  * Serveur MCP du connecteur Claude (CLAUDE.md §29) — un serveur par requête (transport sans état),
@@ -51,18 +52,20 @@ import { accountDisplayName, accountsOf, matchAccountRef, platformName } from "@
  * (anti-double publication, quotas TikTok, fenêtre ≥ 60 s…).
  */
 
-function instructions(app: string): string {
+function instructions(app: string, telegram: boolean): string {
   return `Social Master planifie les publications Instagram, TikTok, YouTube Shorts et Page Facebook de l'utilisateur. Adresse de l'app : ${app} (seule adresse valide — ne pas en proposer d'autre).
 - Les heures sont TOUJOURS exprimées dans le fuseau de l'utilisateur (indiqué par get_overview), au format « AAAA-MM-JJTHH:mm » en entrée.
-- TikTok : la vidéo est déposée en BROUILLON dans la boîte de réception TikTok de l'utilisateur, qui la publie lui-même depuis l'app. Par défaut le brouillon est déposé À L'HEURE PRÉVUE (avec une notification Telegram contenant la légende) ; tiktok_draft_timing = "now" le dépose dès la programmation. Pour un horaire TikTok différent des autres plateformes, faire un post TikTok séparé.
+- TikTok : la vidéo est déposée en BROUILLON dans la boîte de réception TikTok de l'utilisateur, qui la publie lui-même depuis l'app. Par défaut le brouillon est déposé À L'HEURE PRÉVUE, SANS la légende (TikTok ne la reçoit pas) : ${telegram ? "elle arrive au même moment sur Telegram" : "l'utilisateur la copie dans Social Master (page du post) ou la demande ici (get_post)"} ; tiktok_draft_timing = "now" le dépose dès la programmation. Pour un horaire TikTok différent des autres plateformes, faire un post TikTok séparé.
 - YouTube programmé (vidéo publique, au moins 15 min à l'avance) : la vidéo est envoyée tout de suite chez YouTube, en privé avec la date de publication ; YouTube la publie lui-même à l'heure prévue, miniature déjà posée.
 - Instagram, YouTube et Facebook : publication PUBLIQUE et automatique à l'heure prévue (ou tout de suite avec publish_post_now).
 - Facebook (Page) : une vidéo verticale de 3 à 90 s part en Reel, une autre vidéo en vidéo classique ; une photo, ou plusieurs photos (2 à 10) dans une même publication. Même légende et hashtags que les autres plateformes.
 - Médias : utiliser ceux de la médiathèque (list_media). Pour un NOUVEAU média, demander à l'utilisateur un lien de partage PUBLIC (Google Drive « Tous les utilisateurs disposant du lien », Dropbox, ou lien direct https) puis appeler import_media_from_url, et suivre l'import avec get_media (quelques secondes à quelques minutes). Une pièce jointe de la conversation ne peut PAS être transmise. Alternative : import manuel sur ${app}/library.
 - Miniature d'un Short YouTube : ${shortsThumbnailApiEnabled() ? "une IMAGE de la médiathèque (youtube_thumbnail_media_id dans save_draft), posée par Social Master dès que YouTube a traité la vidéo ; set_youtube_thumbnail pose ou remplace celle d'une vidéo déjà publiée ; état dans get_post (youtube_thumbnail), jamais bloquant pour la vidéo." : "DÉSACTIVÉE — YouTube n'affiche pas (ni sur la chaîne, ni dans la recherche) une miniature de Short envoyée par l'API (vérifié les 13-14/10/2026) ; elle s'ajoute dans YouTube Studio sur ordinateur (Contenus → Shorts → le Short → Miniature → Importer). Ne pas proposer youtube_thumbnail_media_id ni set_youtube_thumbnail pour un Short."} Couverture d'un Reel Instagram : instagram_cover_media_id (image) ou instagram_thumb_offset_ms (image de la vidéo).
 - Vidéos déjà sur YouTube (publiées par Social Master ou non, chaîne connectée uniquement) : list_youtube_videos pour les retrouver, get_youtube_video pour lire titre/description/tags actuels, update_youtube_video pour changer titre, description, tags, visibilité ou date de publication d'une vidéo programmée. Le fichier vidéo lui-même ne peut pas être remplacé (YouTube ne le permet pas).
-- Plusieurs comptes par réseau possibles (ex. chaîne principale + chaîne de clips) : get_overview les liste avec leur nom (account). save_draft.account choisit le compte de chaque plateforme cochée (nom donné, ex. « Clips », ou @pseudo) ; absent = celui déjà choisi sur le brouillon, sinon le compte principal (le plus ancien). Toujours dire sur QUEL compte un post partira quand l'utilisateur en a plusieurs.
+- Plusieurs comptes par réseau possibles (ex. chaîne principale + chaîne de clips) : get_overview les liste avec leur nom (account). save_draft.account choisit le compte de chaque plateforme cochée (nom donné, ex. « Clips », ou @pseudo) ; absent = celui déjà choisi sur le brouillon, sinon le compte principal. Toujours dire sur QUEL compte un post partira quand l'utilisateur en a plusieurs.
 - Statistiques Instagram (vues, portée, likes, commentaires, partages, enregistrements, temps de visionnage, taux de zapping des 3 premières secondes ; vues du compte jour par jour) : get_instagram_stats. Relevées automatiquement toutes les 6 h, pas en direct ; refresh_instagram_stats lance un relevé tout de suite. Vues = lectures organiques sur Instagram seulement (souvent moins que le chiffre de l'app) ; Meta annonce jusqu'à 48 h de retard.
+- Corriger un brouillon : save_draft avec post_id et SEULEMENT les champs à changer (absent = inchangé, null = retirer). Un post déjà programmé : reschedule_post pour l'horaire ; pour le contenu, unschedule_post, save_draft, puis schedule_post.
+- « Tout va bien ? » : get_overview signale les publications en retard, les échecs des 7 derniers jours et les comptes à reconnecter. Les alertes Telegram ${telegram ? "sont configurées" : "ne sont PAS configurées : ne jamais promettre une notification"}.
 - Avant toute action qui publie, programme ou modifie une vidéo en ligne, résume à l'utilisateur ce qui va changer (plateformes, heure, légende, visibilité YouTube, miniature, réel d'essai éventuel ; pour une modification : avant → après) et attends sa confirmation.`;
 }
 
@@ -171,21 +174,83 @@ const POST_STATUS = {
   failed: "FAILED",
 } as const;
 
+/**
+ * Paramètres d'un outil. Un nom inconnu est REFUSÉ, avec la liste des bons : ignoré en silence, un « account »
+ * mal placé ou mal écrit ferait partir le post sur la chaîne principale.
+ */
+function params<T extends z.ZodRawShape>(shape: T) {
+  const accepted = Object.keys(shape);
+  return z.strictObject(shape, {
+    error: (issue) =>
+      issue.code === "unrecognized_keys"
+        ? `Paramètre inconnu : ${issue.keys.join(", ")}. ${accepted.length > 0 ? `Paramètres acceptés : ${accepted.join(", ")}.` : "Cet outil n'accepte aucun paramètre."}`
+        : undefined,
+  });
+}
+
+const ID = z.string().min(1).max(100);
+const ACCOUNT_REF = z.string().min(1).max(80);
+const OFFSET = z.number().int().min(0).max(100_000).default(0).describe("Page suivante : valeur next_offset de la réponse précédente");
+
+/** « Il en reste » : sans cela, une liste coupée passe pour complète (et un contenu déjà sorti pour absent). */
+function pageInfo(total: number, offset: number, count: number) {
+  const next = offset + count;
+  return { total, has_more: next < total, ...(next < total ? { next_offset: next } : {}) };
+}
+
+const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+/** Période des échecs de get_overview : un vieil échec sans suite n'est plus une nouvelle. */
+const RECENT_FAILURE_DAYS = 7;
+
 const DATETIME_LOCAL = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, { error: "Format attendu : AAAA-MM-JJTHH:mm (heure locale)." })
   .describe("Date et heure LOCALES de l'utilisateur, format AAAA-MM-JJTHH:mm (ex. 2026-10-02T18:30)");
 
 export async function buildMcpServer(userId: string): Promise<McpServer> {
-  const user = await db.user.findUnique({ where: { id: userId }, select: { email: true, timezone: true } });
+  const user = await db.user.findUnique({ where: { id: userId }, select: { email: true, timezone: true, telegramChatId: true } });
   const tz = user?.timezone ?? "Europe/Paris";
   const fmt = (d: Date | null | undefined) => (d ? formatInTimeZone(d, tz, "yyyy-MM-dd HH:mm") : null);
   const app = appUrl();
+  // Présence des réglages seulement, jamais leur valeur.
+  const telegram = Boolean(process.env.TELEGRAM_BOT_TOKEN && (user?.telegramChatId || process.env.TELEGRAM_CHAT_ID));
 
   const server = new McpServer(
     { name: "social-master", version: "1.0.0" },
-    { instructions: instructions(app), maxToolInputElements: 500 }
+    { instructions: instructions(app, telegram), maxToolInputElements: 500 }
   );
+
+  // TikTok ne reçoit jamais la légende par l'API : dire où l'utilisateur la trouvera vraiment.
+  const tiktokCaptionNote = telegram
+    ? "sa légende est envoyée sur Telegram au même moment"
+    : "sans sa légende, à copier dans Social Master (Telegram n'est pas configuré)";
+
+  /** État réel d'un post après une action : où il part, sur QUEL compte, quand, et ce qui risque de coincer. */
+  const outcome = async (postId: string) => {
+    const post = await db.post.findFirstOrThrow({
+      where: { id: postId, userId },
+      include: {
+        postTargets: {
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+          include: { socialAccount: { select: { platform: true, username: true, label: true, status: true } } },
+        },
+      },
+    });
+    const warnings = post.postTargets
+      .filter((t) => t.status !== "PUBLISHED" && t.status !== "SENT_TO_INBOX")
+      .flatMap((t) => accountWarning(t.socialAccount) ?? []);
+    return {
+      status: post.status,
+      destinations: post.postTargets.map((t) => ({
+        platform: t.platform,
+        account: accountDisplayName(t.socialAccount),
+        status: t.status,
+        scheduled_at: fmt(t.scheduledAt) ?? undefined,
+      })),
+      ...(warnings.length > 0 ? { warnings: [...new Set(warnings)] } : {}),
+    };
+  };
 
   // ------------------------------------------------------------------ lecture
 
@@ -194,17 +259,24 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
     {
       title: "Vue d'ensemble",
       description:
-        "Tableau de bord : comptes connectés et leur état, fuseau horaire, compteurs (programmées sous 72 h, publiées sur 30 jours, échecs, brouillons TikTok à finaliser) et prochaines publications.",
+        "Tableau de bord, à lire pour « tout va bien ? » : publications en retard ou bloquées (overdue), échecs des 7 derniers jours avec leur raison (recent_failures), comptes à reconnecter, état des alertes Telegram ; puis comptes connectés, fuseau horaire, compteurs et prochaines publications.",
+      inputSchema: params({}),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async () => {
       const now = new Date();
-      // Une seule connexion (transaction groupée, lectures séquentielles) plutôt que 7 en parallèle :
+      const ago = (ms: number) => new Date(now.getTime() - ms);
+      const failedRecently = { post: { userId }, status: "FAILED" as const, updatedAt: { gte: ago(RECENT_FAILURE_DAYS * DAY_MS) } };
+      const targetContext = {
+        post: { select: { caption: true, scheduledAt: true } },
+        socialAccount: { select: { platform: true, username: true, label: true } },
+      };
+      // Une seule connexion (transaction groupée, lectures séquentielles) plutôt que 9 en parallèle :
       // ménage le petit pool Postgres (Supabase free / moteur local) — CLAUDE.md §29.
-      const [accounts, upcoming, scheduled72h, published30d, failedTargets, tiktokToFinalize, drafts] = await db.$transaction([
+      const [accounts, upcoming, scheduled72h, published30d, failedCount, failures, late, tiktokToFinalize, drafts] = await db.$transaction([
         db.socialAccount.findMany({
           where: { userId },
-          select: { id: true, platform: true, username: true, label: true, createdAt: true, status: true, tokenExpiresAt: true },
+          select: { id: true, platform: true, username: true, label: true, isPrincipal: true, createdAt: true, status: true, tokenExpiresAt: true },
         }),
         db.post.findMany({
           where: { userId, status: "SCHEDULED", scheduledAt: { gte: now } },
@@ -213,17 +285,67 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
           include: { postTargets: { select: { platform: true, socialAccount: { select: { platform: true, username: true, label: true } } } } },
         }),
         db.post.count({ where: { userId, status: "SCHEDULED", scheduledAt: { gte: now, lte: new Date(now.getTime() + 72 * 3600 * 1000) } } }),
-        db.postTarget.count({ where: { post: { userId }, status: { in: ["PUBLISHED", "SENT_TO_INBOX"] }, publishedAt: { gte: new Date(now.getTime() - 30 * 24 * 3600 * 1000) } } }),
-        db.postTarget.count({ where: { post: { userId }, status: "FAILED" } }),
-        db.postTarget.count({ where: { post: { userId }, platform: "TIKTOK", status: "SENT_TO_INBOX", publishedAt: { gte: new Date(now.getTime() - 7 * 24 * 3600 * 1000) } } }),
+        db.postTarget.count({ where: { post: { userId }, status: { in: ["PUBLISHED", "SENT_TO_INBOX"] }, publishedAt: { gte: ago(30 * DAY_MS) } } }),
+        db.postTarget.count({ where: failedRecently }),
+        db.postTarget.findMany({ where: failedRecently, orderBy: { updatedAt: "desc" }, take: 10, include: targetContext }),
+        db.postTarget.findMany({
+          where: {
+            post: { userId },
+            OR: [
+              // Jamais parti 10 min après l'heure prévue.
+              { status: "PENDING", scheduledAt: { lt: ago(10 * MINUTE_MS) }, post: { userId, status: "SCHEDULED" } },
+              // Envoi commencé qui n'aboutit pas.
+              { status: "PROCESSING", updatedAt: { lt: ago(15 * MINUTE_MS) } },
+              // Vidéo que YouTube devait rendre publique : l'app vérifie pendant 1 h avant de conclure.
+              { status: "PLATFORM_SCHEDULED", scheduledAt: { lt: ago(75 * MINUTE_MS) } },
+            ],
+          },
+          orderBy: { scheduledAt: "asc" },
+          take: 20,
+          include: targetContext,
+        }),
+        db.postTarget.count({ where: { post: { userId }, platform: "TIKTOK", status: "SENT_TO_INBOX", publishedAt: { gte: ago(7 * DAY_MS) } } }),
         db.post.count({ where: { userId, status: "DRAFT" } }),
       ]);
+      const toReconnect = accounts.flatMap((a) => accountWarning(a) ?? []);
       return ok({
         user: user?.email,
         app_url: app,
         library_url: `${app}/library`,
         timezone: tz,
         now: fmt(now),
+        overdue: late.map((t) => {
+          const planned = t.scheduledAt ?? t.post.scheduledAt;
+          return {
+            post_id: t.postId,
+            platform: t.platform,
+            account: accountDisplayName(t.socialAccount),
+            planned_at: fmt(planned),
+            late_minutes: planned ? Math.max(0, Math.round((now.getTime() - planned.getTime()) / MINUTE_MS)) : undefined,
+            status: t.status,
+            state:
+              t.status === "PENDING"
+                ? "pas encore parti"
+                : t.status === "PROCESSING"
+                  ? "envoi commencé, pas terminé"
+                  : "vidéo chez YouTube, pas encore vue publique",
+            last_error: t.errorMessage ?? undefined,
+            caption: t.post.caption.slice(0, 120),
+          };
+        }),
+        recent_failures: failures.map((t) => ({
+          post_id: t.postId,
+          platform: t.platform,
+          account: accountDisplayName(t.socialAccount),
+          failed_at: fmt(t.updatedAt),
+          planned_at: fmt(t.scheduledAt ?? t.post.scheduledAt) ?? undefined,
+          reason: t.errorMessage ?? "raison inconnue",
+          caption: t.post.caption.slice(0, 120),
+        })),
+        ...(toReconnect.length > 0 ? { accounts_to_reconnect: toReconnect } : {}),
+        telegram_alerts: telegram
+          ? "configurées"
+          : "NON configurées : aucun message n'est envoyé en cas d'échec ou quand un brouillon TikTok est déposé",
         accounts: accounts
           .slice()
           .sort((a, b) => a.platform.localeCompare(b.platform) || a.createdAt.getTime() - b.createdAt.getTime())
@@ -236,9 +358,11 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
             token_expires_at: a.platform === "INSTAGRAM" ? fmt(a.tokenExpiresAt) : undefined,
           })),
         counts: {
+          overdue: late.length,
           scheduled_next_72h: scheduled72h,
           published_last_30d: published30d,
-          failed_targets: failedTargets,
+          failed_targets: failedCount,
+          failed_targets_period: `${RECENT_FAILURE_DAYS} derniers jours`,
           tiktok_drafts_last_7d: tiktokToFinalize,
           drafts,
         },
@@ -257,26 +381,31 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
     {
       title: "Lister la médiathèque",
       description:
-        "Médias disponibles (du plus récent au plus ancien) avec leur identifiant, à utiliser dans save_draft (media_ids). Pour en ajouter : page Médiathèque de l'app (library_url de get_overview).",
-      inputSchema: {
+        "Médias disponibles (du plus récent au plus ancien) avec leur identifiant, à utiliser dans save_draft (media_ids). Liste par pages : si has_more, rappeler avec offset = next_offset avant de conclure qu'un média n'existe pas. Pour en ajouter : page Médiathèque de l'app (library_url de get_overview).",
+      inputSchema: params({
         kind: z.enum(["all", "video", "image"]).default("all").describe("Filtrer par type de média"),
         limit: z.number().int().min(1).max(100).default(30),
-      },
+        offset: OFFSET,
+      }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ kind, limit }) => {
+    async ({ kind, limit, offset }) => {
+      const where = {
+        userId,
+        status: "READY" as const,
+        ...(kind === "video" ? { mimeType: { startsWith: "video/" } } : kind === "image" ? { mimeType: { startsWith: "image/" } } : {}),
+      };
+      const total = await db.mediaAsset.count({ where });
       const media = await db.mediaAsset.findMany({
-        where: {
-          userId,
-          status: "READY",
-          ...(kind === "video" ? { mimeType: { startsWith: "video/" } } : kind === "image" ? { mimeType: { startsWith: "image/" } } : {}),
-        },
-        orderBy: { createdAt: "desc" },
+        where,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        skip: offset,
         take: limit,
         include: { _count: { select: { postMedia: true, coverForTargets: true } } },
       });
-      return ok(
-        media.map((m) => ({
+      return ok({
+        ...pageInfo(total, offset, media.length),
+        media: media.map((m) => ({
           media_id: m.id,
           name: mediaName(m.storageKey),
           kind: m.mimeType.startsWith("video/") ? "video" : "image",
@@ -287,8 +416,8 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
           added_at: fmt(m.createdAt),
           used_in_posts: m._count.postMedia,
           used_as_thumbnail: m._count.coverForTargets || undefined,
-        }))
-      );
+        })),
+      });
     }
   );
 
@@ -296,25 +425,31 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
     "list_posts",
     {
       title: "Lister les publications",
-      description: "Publications (les plus récemment modifiées d'abord) avec leur statut par plateforme, erreurs et liens.",
-      inputSchema: {
+      description:
+        "Publications (les plus récemment modifiées d'abord) avec leur statut par plateforme, erreurs et liens. Liste par pages : si has_more, rappeler avec offset = next_offset avant de conclure qu'une publication n'existe pas.",
+      inputSchema: params({
         status: z
           .enum(["all", "draft", "scheduled", "published", "partially_published", "failed"])
           .default("all")
           .describe("Filtrer par statut du post"),
         limit: z.number().int().min(1).max(50).default(20),
-      },
+        offset: OFFSET,
+      }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ status, limit }) => {
+    async ({ status, limit, offset }) => {
+      const where = { userId, ...(status !== "all" ? { status: POST_STATUS[status] } : {}) };
+      const total = await db.post.count({ where });
       const posts = await db.post.findMany({
-        where: { userId, ...(status !== "all" ? { status: POST_STATUS[status] } : {}) },
-        orderBy: { updatedAt: "desc" },
+        where,
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        skip: offset,
         take: limit,
         include: { postTargets: { include: { socialAccount: { select: { platform: true, username: true, label: true } } } } },
       });
-      return ok(
-        posts.map((p) => ({
+      return ok({
+        ...pageInfo(total, offset, posts.length),
+        posts: posts.map((p) => ({
           post_id: p.id,
           status: p.status,
           scheduled_at: fmt(p.scheduledAt),
@@ -328,8 +463,8 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
             url: t.platformPostUrl ?? undefined,
             error: t.errorMessage ?? undefined,
           })),
-        }))
-      );
+        })),
+      });
     }
   );
 
@@ -339,7 +474,7 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
       title: "Détail d'une publication",
       description:
         "Tout le détail d'un post : légende, hashtags, médias, cibles par plateforme (options, statut, erreur, lien). Pour un envoi TikTok : tiktok_reception = ce que TikTok a réellement reçu (received_bytes doit égaler expected_bytes). Pour une cible publiée : delivered_via = « worker » (Worker Cloudflare, sortie gratuite) ou « render » (sortie facturée au-delà de 5 Go/mois), absent pour les publications faites avant la mise en place de ce suivi. Cible YouTube : youtube_visibility, youtube_thumbnail = { media_id, status PENDING | SET | FAILED, error, set_at } (statut SÉPARÉ de la vidéo) et, une fois publiée, youtube_live = ce que YouTube affiche en direct (visibilité, URLs des miniatures servies). Cible Instagram (Reel) : instagram_cover = image de couverture choisie et ce qui a réellement été utilisé ; une fois publiée, instagram_stats = dernières statistiques relevées (voir get_instagram_stats).",
-      inputSchema: { post_id: z.string().min(1) },
+      inputSchema: params({ post_id: ID }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ post_id }) => {
@@ -499,7 +634,7 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
     {
       title: "État d'un média",
       description: "Statut d'un média (importing, ready, failed + raison) et ses caractéristiques — pour suivre un import_media_from_url.",
-      inputSchema: { media_id: z.string().min(1) },
+      inputSchema: params({ media_id: ID }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ media_id }) => {
@@ -528,9 +663,9 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
       title: "Importer un média depuis un lien",
       description:
         "Ajoute à la médiathèque une vidéo ou une image depuis un lien de partage PUBLIC (Google Drive « Tous les utilisateurs disposant du lien », Dropbox, ou lien https direct). L'import tourne en arrière-plan : suivre avec get_media jusqu'à status = ready, puis utiliser le media_id dans save_draft. Formats : MP4, MOV, WebM, JPEG, PNG, WebP ; 2 Go max.",
-      inputSchema: {
-        url: z.string().url().describe("Lien de partage public du FICHIER (pas d'un dossier)"),
-      },
+      inputSchema: params({
+        url: z.string().url().max(2000).describe("Lien de partage public du FICHIER (pas d'un dossier)"),
+      }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     async ({ url }) => {
@@ -569,35 +704,45 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
     {
       title: "Créer ou modifier un brouillon",
       description:
-        "Crée un brouillon (sans post_id) ou modifie un brouillon existant (avec post_id). Ne publie ni ne programme rien : utiliser ensuite schedule_post ou publish_post_now. Au moins une plateforme requise.",
-      inputSchema: {
-        post_id: z.string().optional().describe("Brouillon existant à modifier (absent = nouveau)"),
-        caption: z.string().max(2200).describe("Légende (hashtags à passer séparément)"),
-        hashtags: z.array(z.string()).default([]).describe("Hashtags sans le #"),
-        media_ids: z.array(z.string()).min(1).describe("Identifiants de médias (list_media), dans l'ordre d'affichage"),
-        instagram: z.boolean().default(false),
-        instagram_story: z.boolean().default(false).describe("Publier en Story plutôt qu'en post/Reel (1 seul média)"),
-        tiktok: z.boolean().default(false).describe("Envoi en brouillon dans la boîte de réception TikTok"),
+        "Crée un brouillon (sans post_id : caption, media_ids et au moins une plateforme obligatoires) ou modifie un brouillon existant (avec post_id). En modification, SEULS les champs indiqués changent : absent = inchangé ; null = retirer (false pour une plateforme, [] pour une liste). Tous les médias doivent être prêts (get_media : ready). Ce qui est déjà publié n'est ni modifié ni republié ; s'il ne reste plus rien à publier, le post redevient PUBLISHED. Ne publie ni ne programme rien : utiliser ensuite schedule_post ou publish_post_now.",
+      inputSchema: params({
+        post_id: ID.optional().describe("Brouillon existant à modifier (absent = nouveau)"),
+        caption: z.string().max(2200).nullish().describe("Légende (hashtags à passer séparément). Absente en modification = inchangée"),
+        hashtags: z.array(z.string().max(100)).max(60).nullish().describe("Hashtags sans le #. Absents en modification = inchangés"),
+        media_ids: z
+          .array(ID)
+          .min(1)
+          .max(35)
+          .optional()
+          .describe("Identifiants de médias (list_media), dans l'ordre d'affichage. Absents en modification = inchangés"),
+        instagram: z.boolean().nullish().describe("Post, Reel ou carrousel Instagram. Absent en modification = inchangé ; false = retirer"),
+        instagram_story: z.boolean().nullish().describe("Publier en Story plutôt qu'en post/Reel (1 seul média). Absent en modification = inchangé"),
+        tiktok: z
+          .boolean()
+          .nullish()
+          .describe("Envoi en brouillon dans la boîte de réception TikTok. Absent en modification = inchangé ; false = retirer"),
         tiktok_draft_timing: z
           .enum(TIKTOK_DRAFT_TIMINGS)
           .optional()
           .describe(
             "Moment du dépôt du brouillon TikTok : scheduled (défaut) = à l'heure programmée du post ; now = dès la programmation. Absent en modification = inchangé"
           ),
-        youtube: z.boolean().default(false).describe("YouTube Short (exactement 1 vidéo)"),
-        account: z
-          .string()
-          .min(1)
-          .max(80)
-          .nullish()
+        youtube: z.boolean().nullish().describe("YouTube Short (exactement 1 vidéo). Absent en modification = inchangé ; false = retirer"),
+        account: ACCOUNT_REF.nullish()
           .describe(
             "Compte à utiliser sur CHAQUE plateforme cochée quand plusieurs sont connectés : nom donné dans Connexions (ex. « Clips ») ou @pseudo (voir get_overview). Absent = le compte déjà choisi sur ce brouillon, sinon le compte principal ; null = le compte principal."
           ),
         facebook: z
           .boolean()
-          .default(false)
-          .describe("Page Facebook : Reel si vidéo verticale de 3 à 90 s, sinon vidéo classique ; photo ou plusieurs photos (2 à 10)"),
-        youtube_title: z.string().max(100).optional().describe("Titre YouTube (sinon 1re ligne de la légende)"),
+          .nullish()
+          .describe(
+            "Page Facebook : Reel si vidéo verticale de 3 à 90 s, sinon vidéo classique ; photo ou plusieurs photos (2 à 10). Absent en modification = inchangé ; false = retirer"
+          ),
+        youtube_title: z
+          .string()
+          .max(100)
+          .nullish()
+          .describe("Titre YouTube (sinon 1re ligne de la légende). null = retirer ; absent en modification = inchangé"),
         youtube_visibility: z
           .enum(YOUTUBE_PRIVACY_STATUSES)
           .optional()
@@ -607,6 +752,7 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
         youtube_thumbnail_media_id: z
           .string()
           .min(1)
+          .max(100)
           .nullable()
           .optional()
           .describe(
@@ -615,13 +761,14 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
               : "DÉSACTIVÉ pour les Shorts (refusé) : YouTube n'affiche pas une miniature de Short envoyée par l'API. La miniature d'un Short s'ajoute dans YouTube Studio sur ordinateur."
           ),
         instagram_collaborators: z
-          .array(z.string())
+          .array(z.string().max(64))
           .max(3)
-          .optional()
-          .describe("Jusqu'à 3 pseudos Instagram invités en collaboration (pas en Story)"),
+          .nullish()
+          .describe("Jusqu'à 3 pseudos Instagram invités en collaboration (pas en Story). [] ou null = retirer ; absent en modification = inchangés"),
         instagram_cover_media_id: z
           .string()
           .min(1)
+          .max(100)
           .nullable()
           .optional()
           .describe(
@@ -631,34 +778,36 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
           .number()
           .int()
           .min(0)
-          .optional()
-          .describe("Reel Instagram : image de la vidéo à utiliser comme couverture, en millisecondes depuis le début (ex. 900)"),
+          .nullish()
+          .describe(
+            "Reel Instagram : image de la vidéo à utiliser comme couverture, en millisecondes depuis le début (ex. 900). null = retirer ; absent en modification = inchangée"
+          ),
         instagram_trial_reel: z
           .enum(["manual", "auto"])
-          .optional()
+          .nullish()
           .describe(
-            "Réel d'essai Instagram : d'abord montré aux seuls non-abonnés. Reel d'une seule vidéo, hors Story, sans collaborateurs. manual = l'utilisateur le partage ensuite à ses abonnés depuis l'app Instagram ; auto = Instagram le partage tout seul s'il marche bien"
+            "Réel d'essai Instagram : d'abord montré aux seuls non-abonnés. Reel d'une seule vidéo, hors Story, sans collaborateurs. manual = l'utilisateur le partage ensuite à ses abonnés depuis l'app Instagram ; auto = Instagram le partage tout seul s'il marche bien. null = Reel normal ; absent en modification = inchangé"
           ),
-      },
+      }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     async (args) => {
-      const result = await saveDraftForUser(userId, {
-        postId: args.post_id ?? null,
+      // undefined (paramètre absent) = garder la valeur du brouillon ; null = retirer.
+      const result = await saveDraftPatchForUser(userId, {
+        postId: args.post_id,
         caption: args.caption,
-        hashtags: args.hashtags.map((h) => h.trim().replace(/^#/, "")).filter(Boolean),
+        hashtags: args.hashtags?.map((h) => h.trim().replace(/^#/, "")).filter(Boolean) ?? args.hashtags,
         mediaAssetIds: args.media_ids,
-        targetInstagram: args.instagram || args.instagram_story,
-        targetInstagramStory: args.instagram_story,
-        targetTiktok: args.tiktok,
+        instagram: args.instagram,
+        instagramStory: args.instagram_story,
+        tiktok: args.tiktok,
         tiktokDraftTiming: args.tiktok_draft_timing,
-        targetYoutube: args.youtube,
-        targetFacebook: args.facebook,
-        youtubeTitle: args.youtube_title ?? null,
-        instagramCollaborators: args.instagram_collaborators ?? null,
-        instagramTrial: args.instagram_trial_reel ? TRIAL_STRATEGY_BY_CHOICE[args.instagram_trial_reel] : null,
-        instagramCoverTimeMs: args.instagram_thumb_offset_ms ?? null,
-        // undefined (paramètre absent) = garder la valeur du brouillon ; null = retirer.
+        youtube: args.youtube,
+        facebook: args.facebook,
+        youtubeTitle: args.youtube_title,
+        instagramCollaborators: args.instagram_collaborators,
+        instagramTrial: args.instagram_trial_reel ? TRIAL_STRATEGY_BY_CHOICE[args.instagram_trial_reel] : args.instagram_trial_reel,
+        instagramCoverTimeMs: args.instagram_thumb_offset_ms,
         instagramCoverMediaId: args.instagram_cover_media_id,
         youtubeThumbnailMediaId: args.youtube_thumbnail_media_id,
         youtubePrivacy: args.youtube_visibility,
@@ -666,15 +815,16 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
       });
       if (result.error || !result.postId) return fail(result.error ?? "Enregistrement impossible.");
       // Compte retenu pour chaque plateforme (§44) : à rappeler à l'utilisateur avant de programmer.
-      const savedTargets = await db.postTarget.findMany({
-        where: { postId: result.postId },
-        select: { platform: true, socialAccount: { select: { platform: true, username: true, label: true } } },
-      });
+      const { status, destinations, warnings } = await outcome(result.postId);
       return ok({
         post_id: result.postId,
-        status: "DRAFT",
-        targets: savedTargets.map((t) => ({ platform: t.platform, account: accountDisplayName(t.socialAccount) })),
-        next: "schedule_post ou publish_post_now",
+        status,
+        targets: destinations,
+        warnings,
+        next:
+          status === "DRAFT"
+            ? "schedule_post ou publish_post_now"
+            : "Plus rien à publier sur ce post : tout est déjà en ligne (légende et médias inchangés). Pour publier ailleurs ou à nouveau, créer un nouveau brouillon sans post_id.",
       });
     }
   );
@@ -687,10 +837,10 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
         shortsThumbnailApiEnabled()
           ? "Pose ou remplace la miniature personnalisée de la vidéo YouTube d'un post Social Master — notamment d'une vidéo DÉJÀ publiée (corriger d'anciens Shorts). media_id = une IMAGE de la médiathèque (envoyée avec upload_local_media ou import_media_from_url). Vidéo publiée et traitée par YouTube : envoi immédiat, résultat SET, FAILED (raison claire : chaîne non éligible ou non vérifiée, image invalide…) ou PENDING (erreur passagère : nouvel essai automatique dans 5 min). Vidéo encore en traitement (YouTube refuse alors toute miniature) ou pas encore publiée : PENDING, l'image est posée dès que la vidéo est prête — suivre avec get_post. Change ce que voient les spectateurs : confirmer avec l'utilisateur avant d'appeler."
           : "DÉSACTIVÉ pour les Shorts (renvoie une erreur) : YouTube n'affiche pas une miniature de Short envoyée par l'API (vérifié les 13-14/10/2026). La miniature d'un Short s'ajoute dans YouTube Studio sur ordinateur (Contenus → Shorts → le Short → Miniature → Importer).",
-      inputSchema: {
-        post_id: z.string().min(1),
-        media_id: z.string().min(1).describe("Image de la médiathèque (JPEG ou PNG idéalement, 1080×1920 pour un Short)"),
-      },
+      inputSchema: params({
+        post_id: ID,
+        media_id: ID.describe("Image de la médiathèque (JPEG ou PNG idéalement, 1080×1920 pour un Short)"),
+      }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     async ({ post_id, media_id }) => {
@@ -736,8 +886,8 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
     after: c.field === "publish_at" ? isoLocal(c.after) : shorten(c.after),
   });
   const VIDEO_REF = {
-    video: z.string().min(1).optional().describe("Lien de la vidéo (youtube.com/shorts/…, watch?v=…, youtu.be/…, Studio) ou son identifiant"),
-    post_id: z.string().min(1).optional().describe("Ou : le post Social Master qui a publié la vidéo"),
+    video: z.string().min(1).max(500).optional().describe("Lien de la vidéo (youtube.com/shorts/…, watch?v=…, youtu.be/…, Studio) ou son identifiant"),
+    post_id: ID.optional().describe("Ou : le post Social Master qui a publié la vidéo"),
   };
 
   server.registerTool(
@@ -746,10 +896,10 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
       title: "Lister les vidéos de la chaîne YouTube",
       description:
         "Dernières vidéos de la chaîne YouTube connectée, de la plus récente à la plus ancienne (publiques, non répertoriées, privées et programmées ; publiées par Social Master ou non) : identifiant, titre, visibilité, date, durée, post Social Master éventuel. Pour retrouver la vidéo à modifier avec update_youtube_video. 3 unités de quota YouTube.",
-      inputSchema: {
+      inputSchema: params({
         limit: z.number().int().min(1).max(50).default(15),
-        account: z.string().min(1).max(80).optional().describe("Chaîne à lister si plusieurs sont connectées (nom donné ou @pseudo) ; absent = la chaîne principale"),
-      },
+        account: ACCOUNT_REF.optional().describe("Chaîne à lister si plusieurs sont connectées (nom donné ou @pseudo) ; absent = la chaîne principale"),
+      }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async ({ limit, account }) => {
@@ -770,7 +920,7 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
       title: "Détail d'une vidéo YouTube",
       description:
         "Une vidéo de la chaîne connectée telle que YouTube l'affiche maintenant : titre, description COMPLÈTE, tags, visibilité, date de publication programmée, durée, post Social Master éventuel. À lire avant update_youtube_video, qui remplace la description et les tags en entier. Indiquer video (lien ou identifiant) ou post_id. 1 unité de quota.",
-      inputSchema: VIDEO_REF,
+      inputSchema: params(VIDEO_REF),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async ({ video, post_id }) => {
@@ -800,11 +950,11 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
       title: "Modifier une vidéo YouTube",
       description:
         "Modifie une vidéo DÉJÀ sur YouTube (publiée, non répertoriée, privée ou programmée), publiée par Social Master ou non — vidéo de la chaîne connectée uniquement. Seuls les champs indiqués changent, tout le reste est conservé. title ≤ 100 caractères ; description ≤ 5000 octets et tags ≤ 500 caractères au total REMPLACENT entièrement les actuels (lire get_youtube_video d'abord ; garder les hashtags voulus dans la description) ; tags = [] les retire. visibility « public » sur une vidéo programmée = publication IMMÉDIATE. publish_at = nouvelle date d'une vidéo privée jamais publiée (programmée) ; pour décaler aussi Instagram/TikTok d'un post, utiliser plutôt reschedule_post. Le fichier vidéo ne peut pas être remplacé (YouTube ne le permet pas). Change ce que voient les spectateurs : montrer à l'utilisateur chaque changement (avant → après) et obtenir sa confirmation avant d'appeler. 50 unités de quota YouTube (10 000 par jour).",
-      inputSchema: {
+      inputSchema: params({
         ...VIDEO_REF,
-        title: z.string().optional().describe("Nouveau titre (≤ 100 caractères, ni < ni >)"),
-        description: z.string().optional().describe("Nouvelle description COMPLÈTE (≤ 5000 octets, ni < ni >)"),
-        tags: z.array(z.string()).optional().describe("Nouveaux tags (mots-clés, sans #) — remplacent les actuels ; [] = aucun"),
+        title: z.string().max(500).optional().describe("Nouveau titre (≤ 100 caractères, ni < ni >)"),
+        description: z.string().max(5000).optional().describe("Nouvelle description COMPLÈTE (≤ 5000 octets, ni < ni >)"),
+        tags: z.array(z.string().max(500)).max(200).optional().describe("Nouveaux tags (mots-clés, sans #) — remplacent les actuels ; [] = aucun"),
         visibility: z
           .enum(YOUTUBE_PRIVACY_STATUSES)
           .optional()
@@ -812,8 +962,8 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
         publish_at: DATETIME_LOCAL.optional().describe(
           "Nouvelle date de publication d'une vidéo programmée (privée, jamais publiée), heure LOCALE AAAA-MM-JJTHH:mm"
         ),
-      },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
     async ({ video, post_id, title, description, tags, visibility, publish_at }) => {
       const publishAt = publish_at ? fromZonedTime(publish_at, tz) : undefined;
@@ -836,13 +986,14 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
     {
       title: "Programmer un brouillon",
       description:
-        "Programme un brouillon à une heure locale. Instagram partira publiquement à cette heure ; le brouillon TikTok est déposé dans la boîte de réception TikTok à cette heure (ou tout de suite si tiktok_draft_timing = now). YouTube (vidéo publique programmée au moins 15 min à l'avance) : la vidéo part TOUT DE SUITE chez YouTube, en privé avec cette date de publication — sa miniature est posée dès qu'elle est traitée et c'est YouTube qui la rend publique à l'heure prévue (cible « PLATFORM_SCHEDULED » dans get_post, puis « PUBLISHED »). Confirmer avec l'utilisateur avant d'appeler.",
-      inputSchema: { post_id: z.string().min(1), datetime: DATETIME_LOCAL },
+        `Programme un brouillon (ou ce qui a échoué dans un post) à une heure locale. Un post DÉJÀ programmé est refusé : utiliser reschedule_post. Instagram et la Page Facebook partiront publiquement à cette heure ; le brouillon TikTok est déposé dans la boîte de réception TikTok à cette heure (ou tout de suite si tiktok_draft_timing = now), ${tiktokCaptionNote}. YouTube (vidéo publique programmée au moins 15 min à l'avance) : la vidéo part TOUT DE SUITE chez YouTube, en privé avec cette date de publication — sa miniature est posée dès qu'elle est traitée et c'est YouTube qui la rend publique à l'heure prévue (cible « PLATFORM_SCHEDULED » dans get_post, puis « PUBLISHED »). Renvoie les destinations (plateforme, compte, heure) et warnings si un compte doit être reconnecté : le dire à l'utilisateur. Confirmer avec l'utilisateur avant d'appeler.`,
+      inputSchema: params({ post_id: ID, datetime: DATETIME_LOCAL }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     async ({ post_id, datetime }) => {
       const result = await schedulePostForUser(userId, post_id, datetime, tz);
-      return result.error ? fail(result.error) : ok({ post_id, status: "SCHEDULED", scheduled_at: `${datetime.replace("T", " ")} (${tz})` });
+      if (result.error) return fail(result.code === "already_scheduled" ? `${result.error} Outil : reschedule_post.` : result.error);
+      return ok({ post_id, scheduled_at: `${datetime.replace("T", " ")} (${tz})`, ...(await outcome(post_id)) });
     }
   );
 
@@ -851,13 +1002,14 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
     {
       title: "Changer l'horaire",
       description:
-        "Déplace un post DÉJÀ programmé à une nouvelle heure locale (les décalages entre plateformes sont conservés). Une vidéo déjà programmée chez YouTube y est déplacée sur place (même vidéo, miniature posée dans Studio conservée) ; si la connexion YouTube n'a pas encore le droit de modification (Connexions → YouTube → « Reconnecter »), elle y est supprimée (elle n'a jamais été publique) puis renvoyée pour le nouvel horaire.",
-      inputSchema: { post_id: z.string().min(1), datetime: DATETIME_LOCAL },
+        "Déplace un post DÉJÀ programmé à une nouvelle heure locale (les décalages entre plateformes sont conservés). Une vidéo déjà programmée chez YouTube y est déplacée sur place (même vidéo, miniature posée dans Studio conservée) ; si la connexion YouTube n'a pas encore le droit de modification (Connexions → YouTube → « Reconnecter »), elle y est supprimée (elle n'a jamais été publique) puis renvoyée pour le nouvel horaire. Refusé pendant un envoi en cours. Renvoie les destinations (plateforme, compte, heure) et warnings si un compte doit être reconnecté.",
+      inputSchema: params({ post_id: ID, datetime: DATETIME_LOCAL }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     async ({ post_id, datetime }) => {
       const result = await reschedulePostForUser(userId, post_id, datetime, tz);
-      return result.error ? fail(result.error) : ok({ post_id, status: "SCHEDULED", scheduled_at: `${datetime.replace("T", " ")} (${tz})` });
+      if (result.error) return fail(result.error);
+      return ok({ post_id, scheduled_at: `${datetime.replace("T", " ")} (${tz})`, ...(await outcome(post_id)) });
     }
   );
 
@@ -866,13 +1018,15 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
     {
       title: "Annuler la programmation",
       description:
-        "Repasse un post programmé (ou en échec) en brouillon. Les plateformes déjà publiées ne sont pas touchées. Une vidéo déjà programmée chez YouTube (privée, pas encore publiée) y est supprimée ; si YouTube est injoignable, rien n'est modifié et l'outil renvoie une erreur.",
-      inputSchema: { post_id: z.string().min(1) },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        "Repasse un post programmé (ou en échec) en brouillon. Les plateformes déjà publiées ne sont pas touchées. ATTENTION : une vidéo déjà programmée chez YouTube (privée, pas encore publiée) est SUPPRIMÉE de YouTube, avec la miniature posée dans Studio ; elle sera renvoyée à la prochaine programmation. Pour changer seulement l'heure, préférer reschedule_post. Refusé pendant un envoi en cours ; si YouTube est injoignable, rien n'est modifié et l'outil renvoie une erreur. Confirmer avec l'utilisateur avant d'appeler.",
+      inputSchema: params({ post_id: ID }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
     async ({ post_id }) => {
       const result = await unschedulePostForUser(userId, post_id);
-      return result.error ? fail(result.error) : ok({ post_id, status: "DRAFT" });
+      if (result.error) return fail(result.error);
+      const { status } = await outcome(post_id);
+      return ok({ post_id, status, note: status === "PUBLISHED" ? "Tout était déjà publié : rien à annuler." : undefined });
     }
   );
 
@@ -881,15 +1035,18 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
     {
       title: "Publier maintenant",
       description:
-        "Publie IMMÉDIATEMENT un brouillon : publication PUBLIQUE et irréversible sur Instagram/YouTube, brouillon TikTok envoyé dans la boîte de réception. Toujours obtenir la confirmation explicite de l'utilisateur avant d'appeler.",
-      inputSchema: { post_id: z.string().min(1) },
+        `Publie IMMÉDIATEMENT un brouillon, ou ce qui a échoué dans un post (les plateformes déjà publiées ne repartent pas) : publication PUBLIQUE et irréversible sur Instagram, YouTube et la Page Facebook ; brouillon TikTok envoyé dans la boîte de réception, ${tiktokCaptionNote}. Post en échec : lire d'abord la raison (get_post) ; si elle demande de vérifier sur le réseau, le faire avant, sinon le contenu peut sortir en double. Un post déjà programmé est refusé : unschedule_post d'abord. Renvoie les destinations (plateforme, compte). Toujours obtenir la confirmation explicite de l'utilisateur avant d'appeler.`,
+      inputSchema: params({ post_id: ID }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
     async ({ post_id }) => {
       const result = await publishPostNowForUser(userId, post_id, tz);
-      return result.error
-        ? fail(result.error)
-        : ok({ post_id, status: "SCHEDULED", note: "Publication lancée : suivre l'avancement avec get_post dans une à deux minutes." });
+      if (result.error) return fail(result.code === "already_scheduled" ? `${result.error} Outils : unschedule_post, puis publish_post_now.` : result.error);
+      return ok({
+        post_id,
+        ...(await outcome(post_id)),
+        note: "Publication lancée : suivre l'avancement avec get_post dans une à deux minutes.",
+      });
     }
   );
 
@@ -899,14 +1056,14 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
       title: "Statistiques Instagram",
       description:
         "Statistiques du compte Instagram connecté, relevées par Social Master toutes les 6 h (pas en direct) : pour chaque Reel ou publication (publié par Social Master ou non) vues, portée, likes, commentaires, partages, enregistrements, interactions, et pour un Reel temps de visionnage moyen et taux de zapping des 3 premières secondes (skip_rate_pct) ; vues et portée du compte jour par jour (journées Meta). media_total = nombre de médias de la période (la liste est limitée à limit : truncated). media = un identifiant de média, un post_id Social Master ou un lien instagram.com pour un seul média ; history (avec media seulement) = relevés successifs, la courbe des vues dans le temps.",
-      inputSchema: {
+      inputSchema: params({
         days: z.number().int().min(1).max(365).default(30).describe("Médias publiés depuis N jours, et N jours de statistiques du compte (90 max)."),
         limit: z.number().int().min(1).max(100).default(30),
         sort: z.enum(["recent", "views"]).default("recent"),
         history: z.boolean().default(false),
-        media: z.string().min(1).optional(),
-        account: z.string().min(1).max(80).optional().describe("Compte Instagram si plusieurs sont connectés (nom donné ou @pseudo) ; absent = le compte principal"),
-      },
+        media: z.string().min(1).max(500).optional(),
+        account: ACCOUNT_REF.optional().describe("Compte Instagram si plusieurs sont connectés (nom donné ou @pseudo) ; absent = le compte principal"),
+      }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ days, limit, sort, history, media, account }) => {
@@ -997,9 +1154,9 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
       title: "Relever les statistiques Instagram maintenant",
       description:
         "Lance tout de suite un relevé des statistiques Instagram (sinon automatique toutes les 6 h). Résultat dans 1 à 3 minutes avec get_instagram_stats (premier relevé : jusqu'à plusieurs minutes, tout l'historique du compte). N'écrit rien chez Instagram.",
-      inputSchema: {
-        account: z.string().min(1).max(80).optional().describe("Compte Instagram si plusieurs sont connectés (nom donné ou @pseudo) ; absent = le compte principal"),
-      },
+      inputSchema: params({
+        account: ACCOUNT_REF.optional().describe("Compte Instagram si plusieurs sont connectés (nom donné ou @pseudo) ; absent = le compte principal"),
+      }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     async ({ account: accountRef }) => {

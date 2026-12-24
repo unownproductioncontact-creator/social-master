@@ -1,4 +1,5 @@
 import "server-only";
+import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import {
   ACCESS_TOKEN_TTL_S,
@@ -10,6 +11,7 @@ import {
   sha256Hex,
   verifyPkceS256,
 } from "@/lib/mcp/oauth-core";
+import { notifyTelegram } from "@/lib/telegram";
 
 /**
  * Persistance du serveur d'autorisation OAuth du connecteur Claude (CLAUDE.md §29). Tous les secrets
@@ -81,12 +83,14 @@ export async function createAuthorizationCode(input: {
   return code;
 }
 
-async function issueTokens(clientId: string, userId: string): Promise<TokenResponse> {
+/** `id` = celui du code échangé : c'est ce qui permet de retrouver l'accès si ce code est présenté à nouveau. */
+async function issueTokens(tx: Prisma.TransactionClient, id: string, clientId: string, userId: string): Promise<TokenResponse> {
   const accessToken = randomToken(32);
   const refreshToken = randomToken(48);
   const now = Date.now();
-  await db.oAuthToken.create({
+  await tx.oAuthToken.create({
     data: {
+      id,
       clientId,
       userId,
       accessTokenHash: sha256Hex(accessToken),
@@ -99,6 +103,20 @@ async function issueTokens(clientId: string, userId: string): Promise<TokenRespo
   return { access_token: accessToken, token_type: "Bearer", expires_in: ACCESS_TOKEN_TTL_S, refresh_token: refreshToken, scope: MCP_SCOPE };
 }
 
+/**
+ * Code présenté une 2e fois pendant sa validité : quelqu'un d'autre l'a eu aussi, et rien ne dit lequel des deux
+ * a obtenu l'accès. On coupe donc l'accès qui en est issu (RFC 6749 §4.1.2) ; il suffit de se reconnecter.
+ */
+async function revokeAccessFromCode(codeId: string): Promise<OAuthError> {
+  const revoked = await db.oAuthToken.updateMany({ where: { id: codeId, revokedAt: null }, data: { revokedAt: new Date() } });
+  if (revoked.count > 0) {
+    await notifyTelegram(
+      "🔐 Connexion à Social Master coupée par sécurité : son code d'autorisation a été utilisé deux fois.\nReconnectez le connecteur pour continuer."
+    );
+  }
+  return { error: "invalid_grant", error_description: "Code déjà utilisé." };
+}
+
 /** grant_type=authorization_code : code valide, non consommé, même client, même redirect_uri, PKCE OK. */
 export async function exchangeAuthorizationCode(input: {
   code: string;
@@ -107,9 +125,10 @@ export async function exchangeAuthorizationCode(input: {
   codeVerifier: string;
 }): Promise<TokenResponse | OAuthError> {
   const record = await db.oAuthAuthCode.findUnique({ where: { codeHash: sha256Hex(input.code) } });
-  if (!record || record.usedAt || record.expiresAt.getTime() < Date.now()) {
+  if (!record || record.expiresAt.getTime() < Date.now()) {
     return { error: "invalid_grant", error_description: "Code d'autorisation invalide ou expiré." };
   }
+  if (record.usedAt) return revokeAccessFromCode(record.id);
   if (record.clientId !== input.clientId || record.redirectUri !== input.redirectUri) {
     return { error: "invalid_grant", error_description: "Code émis pour un autre client ou une autre redirection." };
   }
@@ -117,12 +136,18 @@ export async function exchangeAuthorizationCode(input: {
     return { error: "invalid_grant", error_description: "Vérification PKCE échouée." };
   }
   // Consommation atomique : un code rejoué (même en parallèle) n'émet jamais deux paires de jetons.
-  const consumed = await db.oAuthAuthCode.updateMany({ where: { id: record.id, usedAt: null }, data: { usedAt: new Date() } });
-  if (consumed.count !== 1) return { error: "invalid_grant", error_description: "Code déjà utilisé." };
-  return issueTokens(record.clientId, record.userId);
+  const tokens = await db.$transaction(async (tx) => {
+    const consumed = await tx.oAuthAuthCode.updateMany({ where: { id: record.id, usedAt: null }, data: { usedAt: new Date() } });
+    return consumed.count === 1 ? issueTokens(tx, record.id, record.clientId, record.userId) : null;
+  });
+  return tokens ?? revokeAccessFromCode(record.id);
 }
 
-/** grant_type=refresh_token : rotation (l'ancien refresh token devient immédiatement inutilisable). */
+/**
+ * grant_type=refresh_token : rotation (l'ancien refresh token devient immédiatement inutilisable). Un ancien
+ * jeton présenté à nouveau est refusé SANS couper l'accès : plusieurs sessions d'un même ordinateur partagent
+ * l'accès, l'une peut présenter par accident le jeton que l'autre vient de remplacer.
+ */
 export async function refreshAccessToken(input: { refreshToken: string; clientId: string }): Promise<TokenResponse | OAuthError> {
   const oldHash = sha256Hex(input.refreshToken);
   const record = await db.oAuthToken.findUnique({ where: { refreshTokenHash: oldHash } });
