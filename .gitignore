@@ -48,3 +48,6 @@ local-mcp/dist/
 
 # Cloudflare Worker (état local de wrangler)
 .wrangler/
+
+# sauvegardes de la base (scripts/backup-db.mjs)
+*.smbackup

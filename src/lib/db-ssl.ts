@@ -19,9 +19,9 @@ import "server-only";
  * config `ssl` explicite — qui, sans concurrent issu du parsing, s'applique enfin.
  * Résultat indépendant de ce que contient DATABASE_URL (require, no-verify, rien…).
  *
- * TLS reste actif vers Supabase (trafic chiffré) ; seule la vérification du certificat
- * est désactivée — standard avec node-postgres + pooler Supabase. La vérification
- * complète demanderait d'embarquer le CA Supabase (non justifié pour ce projet perso).
+ * TLS reste actif vers Supabase (trafic chiffré). Le certificat n'est vérifié que si DATABASE_CA_CERT
+ * (facultative) contient le certificat racine de Supabase au format PEM, à télécharger dans le tableau de
+ * bord Supabase : docs/exploitation.md. Sans elle, pas de vérification, comme avant.
  * En local (serveur `prisma dev`, pas de TLS), ssl reste indéfini.
  *
  * NB : le `prisma db push` du script `start` lit l'URL BRUTE via prisma.config.ts — le
@@ -32,9 +32,11 @@ const SSL_URL_PARAMS = ["ssl", "sslmode", "sslcert", "sslkey", "sslrootcert", "s
 
 export function pgConnectionConfig(): {
   connectionString: string;
-  ssl: { rejectUnauthorized: false } | undefined;
+  ssl: { rejectUnauthorized: false } | { rejectUnauthorized: true; ca: string } | undefined;
 } {
   const raw = process.env.DATABASE_URL ?? "";
+  // Certains tableaux de bord enregistrent les retours à la ligne sous la forme « \n ».
+  const ca = process.env.DATABASE_CA_CERT?.replaceAll("\\n", "\n").trim();
   try {
     const url = new URL(raw);
     const isLocal = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
@@ -43,7 +45,7 @@ export function pgConnectionConfig(): {
     }
     return {
       connectionString: url.toString(),
-      ssl: isLocal ? undefined : { rejectUnauthorized: false },
+      ssl: isLocal ? undefined : ca ? { rejectUnauthorized: true, ca } : { rejectUnauthorized: false },
     };
   } catch {
     // URL vide ou non parsable : laisser pg se débrouiller avec la valeur brute

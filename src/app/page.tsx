@@ -9,15 +9,17 @@ import {
   Sparkles,
   Camera,
   Music2,
+  Play,
+  ThumbsUp,
 } from "lucide-react";
 import { getOptionalSession } from "@/lib/dal";
 import { BrandMark } from "@/components/layout/brand-mark";
 import { buttonVariants } from "@/components/ui/button";
 
 export const metadata = {
-  title: "Social Master — Planificateur Instagram & TikTok",
+  title: "Social Master — Planificateur Instagram, TikTok, YouTube et Facebook",
   description:
-    "Préparez, programmez et publiez automatiquement vos vidéos et images sur Instagram et TikTok. Calendrier, publication en masse, médiathèque.",
+    "Préparez, programmez et publiez automatiquement vos vidéos et images sur Instagram, TikTok, YouTube et Facebook. Calendrier, publication en masse, médiathèque.",
 };
 
 const FEATURES = [
@@ -44,7 +46,7 @@ const FEATURES = [
   {
     icon: Sparkles,
     title: "Formats complets",
-    text: "Reels, images, Stories et carrousels pour Instagram ; vidéos et posts photo pour TikTok. Couverture de Reel au choix.",
+    text: "Reels, images, Stories et carrousels pour Instagram ; vidéos et posts photo pour TikTok ; Shorts et vidéos YouTube ; vidéos et photos sur une Page Facebook.",
   },
   {
     icon: ShieldCheck,
@@ -57,7 +59,7 @@ const STEPS = [
   {
     n: "1",
     title: "Connectez vos comptes",
-    text: "Reliez votre compte Instagram professionnel et votre compte TikTok en quelques clics, en toute sécurité.",
+    text: "Reliez Instagram, TikTok, YouTube et votre Page Facebook en quelques clics, en toute sécurité.",
   },
   {
     n: "2",
@@ -67,14 +69,18 @@ const STEPS = [
   {
     n: "3",
     title: "L'app publie pour vous",
-    text: "À l'heure dite, Social Master publie sur Instagram et dépose vos vidéos TikTok prêtes à finaliser. Vous suivez tout dans l'historique.",
+    text: "À l'heure dite, Social Master publie sur Instagram, YouTube et Facebook, et dépose vos vidéos TikTok prêtes à finaliser. Vous suivez tout dans l'historique.",
   },
 ];
 
 const FAQ = [
   {
+    q: "Comment obtenir un compte ?",
+    a: "Le service est gratuit et ouvert sur invitation : un code est demandé à la création du compte. Pour en recevoir un, écrivez-nous avec le lien « Contact » en bas de page.",
+  },
+  {
     q: "Quels réseaux sont pris en charge ?",
-    a: "Instagram (Reels, images, Stories, carrousels) et TikTok (vidéos et posts photo). Un compte Instagram professionnel (Business ou Créateur) est requis pour la publication.",
+    a: "Instagram (Reels, images, Stories, carrousels), TikTok (vidéos et posts photo), YouTube (Shorts et vidéos) et les Pages Facebook (Reels, vidéos, photos). Un compte Instagram professionnel (Business ou Créateur) est requis pour la publication.",
   },
   {
     q: "Comment fonctionne la publication TikTok ?",
@@ -82,7 +88,7 @@ const FAQ = [
   },
   {
     q: "Mes identifiants sont-ils en sécurité ?",
-    a: "Social Master ne voit jamais votre mot de passe : la connexion passe par les protocoles officiels d'Instagram et de TikTok. Les jetons d'accès sont chiffrés et ne quittent jamais nos serveurs.",
+    a: "Social Master ne voit jamais votre mot de passe : la connexion passe par les pages officielles de chaque réseau. Les jetons d'accès sont chiffrés et ne quittent jamais nos serveurs.",
   },
   {
     q: "Puis-je modifier ou annuler un post programmé ?",
@@ -118,28 +124,33 @@ export default async function RootPage() {
             <Camera className="size-3.5" /> Instagram
             <span className="text-muted-foreground">·</span>
             <Music2 className="size-3.5" /> TikTok
+            <span className="text-muted-foreground">·</span>
+            <Play className="size-3.5" /> YouTube
+            <span className="text-muted-foreground">·</span>
+            <ThumbsUp className="size-3.5" /> Facebook
           </span>
           <h1 className="mx-auto mt-5 max-w-2xl text-balance text-3xl font-bold tracking-tight sm:text-5xl">
-            Planifiez vos publications Instagram &amp; TikTok, sans y penser.
+            Planifiez vos publications sur tous vos réseaux, sans y penser.
           </h1>
           <p className="mx-auto mt-4 max-w-xl text-pretty text-[15px] leading-relaxed text-muted-foreground sm:text-base">
             Préparez vos vidéos et images une bonne fois, programmez-les, et laissez Social Master
-            les publier au bon moment sur les deux plateformes. Calendrier, publication en masse, médiathèque.
+            les publier au bon moment sur chaque réseau. Calendrier, publication en masse, médiathèque.
           </p>
           <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
             <Link href="/register" className={buttonVariants({ variant: "default", size: "lg" })}>
-              Créer un compte gratuit
+              Créer un compte sur invitation
             </Link>
             <Link href="/login" className={buttonVariants({ variant: "outline", size: "lg" })}>
-              J'ai déjà un compte
+              J&apos;ai déjà un compte
             </Link>
           </div>
+          <p className="mt-3 text-[13px] text-muted-foreground">Gratuit. Un code d&apos;invitation est demandé.</p>
         </section>
 
         {/* Fonctionnalités */}
         <section className="border-t border-border bg-muted/30 py-16">
           <div className="mx-auto max-w-5xl px-4">
-            <h2 className="text-center text-2xl font-semibold tracking-tight">Tout ce qu'il faut pour publier régulièrement</h2>
+            <h2 className="text-center text-2xl font-semibold tracking-tight">Tout ce qu&apos;il faut pour publier régulièrement</h2>
             <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {FEATURES.map((f) => (
                 <div key={f.title} className="rounded-xl border border-border bg-card p-5">
@@ -192,7 +203,7 @@ export default async function RootPage() {
           <div className="mx-auto max-w-2xl px-4">
             <h2 className="text-2xl font-semibold tracking-tight">Prêt à gagner du temps ?</h2>
             <p className="mx-auto mt-2 max-w-md text-[14px] text-muted-foreground">
-              Créez votre compte et connectez vos réseaux en quelques minutes.
+              Créez votre compte avec votre code d&apos;invitation et connectez vos réseaux en quelques minutes.
             </p>
             <Link href="/register" className={`${buttonVariants({ variant: "default", size: "lg" })} mt-6`}>
               Commencer
@@ -210,7 +221,7 @@ export default async function RootPage() {
               Confidentialité
             </Link>
             <Link href="/legal/terms" className="hover:text-foreground hover:underline underline-offset-4">
-              Conditions d'utilisation
+              Conditions d&apos;utilisation
             </Link>
             <a
               href="mailto:unownproduction.contact@gmail.com"

@@ -5,6 +5,7 @@ const ORIGINAL_URL = process.env.DATABASE_URL;
 
 afterEach(() => {
   process.env.DATABASE_URL = ORIGINAL_URL;
+  delete process.env.DATABASE_CA_CERT;
 });
 
 describe("pgConnectionConfig", () => {
@@ -36,6 +37,21 @@ describe("pgConnectionConfig", () => {
   it("force ssl no-verify pour tout hôte distant même sans paramètre sslmode", () => {
     process.env.DATABASE_URL = "postgresql://u:p@db.example.com:5432/mydb";
     expect(pgConnectionConfig().ssl).toEqual({ rejectUnauthorized: false });
+  });
+
+  it("DATABASE_CA_CERT posée : certificat vérifié (retours à la ligne « \\n » acceptés) ; vide = comme avant ; jamais en local", () => {
+    process.env.DATABASE_URL = "postgresql://u:p@db.example.com:5432/mydb?sslmode=require";
+    process.env.DATABASE_CA_CERT = "-----BEGIN CERTIFICATE-----\\nabc\\n-----END CERTIFICATE-----";
+    expect(pgConnectionConfig().ssl).toEqual({
+      rejectUnauthorized: true,
+      ca: "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----",
+    });
+    process.env.DATABASE_CA_CERT = "  ";
+    expect(pgConnectionConfig().ssl).toEqual({ rejectUnauthorized: false });
+
+    process.env.DATABASE_CA_CERT = "x";
+    process.env.DATABASE_URL = "postgres://postgres:postgres@localhost:51214/template1";
+    expect(pgConnectionConfig().ssl).toBeUndefined();
   });
 
   it("URL vide ou invalide : renvoie la valeur brute sans crasher au chargement", () => {
