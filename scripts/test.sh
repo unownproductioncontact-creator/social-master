@@ -1,5 +1,5 @@
 #!/bin/sh
-# Orchestrateur de tests (voir CLAUDE.md §16).
+# Orchestrateur de tests (historique : docs/historique.md §16).
 #
 # Pourquoi : les suites d'intégration pg-boss/Prisma passent chacune en ISOLATION sur moteur calme,
 # mais s'empoisonnent mutuellement dans un run unique — le moteur `prisma dev` allégé accumule un
@@ -10,6 +10,11 @@
 set -e
 
 fresh_engine() {
+  # GitHub Actions (.github/workflows/tests.yml) : un vrai Postgres est déjà lancé, rien à redémarrer.
+  if [ -n "$CI" ]; then
+    npx prisma db push
+    return
+  fi
   npx prisma dev stop default >/dev/null 2>&1 || true
   sleep 2
   npx prisma dev -d >/dev/null 2>&1

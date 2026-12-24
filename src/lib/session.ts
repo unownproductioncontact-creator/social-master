@@ -16,10 +16,12 @@ function getSecretKey(): Uint8Array {
 export type SessionPayload = {
   userId: string;
   expiresAt: number;
+  /** Doit être égale à User.sessionVersion (contrôle dans dal.ts) : l'augmenter périme les anciens cookies. */
+  sessionVersion: number;
 };
 
 export async function encryptSession(payload: SessionPayload): Promise<string> {
-  return new SignJWT({ userId: payload.userId })
+  return new SignJWT({ userId: payload.userId, sessionVersion: payload.sessionVersion })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime(Math.floor(payload.expiresAt / 1000))
@@ -31,15 +33,17 @@ export async function decryptSession(token: string | undefined): Promise<Session
   try {
     const { payload } = await jwtVerify(token, getSecretKey(), { algorithms: ["HS256"] });
     if (typeof payload.userId !== "string" || typeof payload.exp !== "number") return null;
-    return { userId: payload.userId, expiresAt: payload.exp * 1000 };
+    // Cookie d'avant l'ajout de la version = 0, la valeur par défaut en base : personne n'est déconnecté.
+    const sessionVersion = typeof payload.sessionVersion === "number" ? payload.sessionVersion : 0;
+    return { userId: payload.userId, expiresAt: payload.exp * 1000, sessionVersion };
   } catch {
     return null;
   }
 }
 
-export async function createSession(userId: string): Promise<void> {
+export async function createSession(userId: string, sessionVersion: number): Promise<void> {
   const expiresAt = Date.now() + SESSION_DURATION_MS;
-  const token = await encryptSession({ userId, expiresAt });
+  const token = await encryptSession({ userId, expiresAt, sessionVersion });
   const cookieStore = await cookies();
   cookieStore.set(COOKIE_NAME, token, {
     httpOnly: true,

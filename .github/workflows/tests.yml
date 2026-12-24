@@ -1,0 +1,55 @@
+name: Tests
+
+# Vérifie chaque envoi : types, puis toute la suite (npm test) contre un vrai Postgres.
+# Informe seulement : Render déploie sans l'attendre, sauf si « After CI checks pass » est choisi dans ses
+# réglages (docs/exploitation.md). Aucun secret : les valeurs ci-dessous ne servent qu'ici, et aucun test
+# n'appelle un vrai réseau social.
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      AUTH_SECRET: valeur-de-test-sans-aucune-valeur-reelle
+      TOKEN_ENCRYPTION_KEY: MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE= # 32 octets : 0123456789…
+      APP_URL: http://localhost:3000
+      R2_ACCOUNT_ID: test
+      R2_ACCESS_KEY_ID: test
+      R2_SECRET_ACCESS_KEY: test
+      R2_BUCKET: test
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npx next typegen
+      - run: npx tsc --noEmit
+      # Mêmes groupes qu'en local : scripts/test.sh voit la variable CI et garde ce Postgres.
+      - run: npm test

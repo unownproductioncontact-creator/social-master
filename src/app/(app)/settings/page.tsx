@@ -2,6 +2,7 @@ import { getCurrentUser } from "@/lib/dal";
 import { db } from "@/lib/db";
 import { notFound } from "next/navigation";
 import { ProfileForm } from "@/components/settings/profile-form";
+import { PasswordCard } from "@/components/settings/password-card";
 import { MediaRetentionForm } from "@/components/settings/media-retention-form";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/layout/page-header";
@@ -40,6 +41,8 @@ export default async function SettingsPage() {
           <ProfileForm name={user.name} email={user.email} timezone={user.timezone} />
         </CardContent>
       </Card>
+
+      <PasswordCard />
 
       <Card className="max-w-md gap-0 py-0">
         <CardHeader className="border-b border-border py-0">

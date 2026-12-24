@@ -8,10 +8,9 @@ import { db } from "@/lib/db";
 import { createSession, deleteSession } from "@/lib/session";
 import { checkRateLimit, isRateLimited, resetRateLimit } from "@/lib/rate-limit";
 import { clientIp } from "@/lib/client-ip";
+import { NewPasswordSchema, hashPassword } from "@/lib/password";
 import { signupAccess } from "@/lib/signup-access";
 import { safeNextPath } from "@/lib/safe-next-path";
-
-const SALT_ROUNDS = 12;
 
 // Connexion : seuls les ÉCHECS comptent. Limite serrée par visiteur (e-mail + IP), et plafond plus haut
 // par e-mail toutes IP confondues : un tiers qui connaît l'adresse ne bloque pas le propriétaire en 8 essais.
@@ -33,11 +32,7 @@ function rateLimitMessage(retryAfterSec: number): string {
 const SignupSchema = z.object({
   name: z.string().trim().min(1, { error: "Le nom est requis." }),
   email: z.email({ error: "Adresse email invalide." }).trim().toLowerCase(),
-  password: z
-    .string()
-    .min(8, { error: "8 caractères minimum." })
-    .regex(/[a-zA-Z]/, { error: "Doit contenir au moins une lettre." })
-    .regex(/[0-9]/, { error: "Doit contenir au moins un chiffre." }),
+  password: NewPasswordSchema,
 });
 
 const LoginSchema = z.object({
@@ -89,13 +84,13 @@ export async function signup(_state: AuthFormState, formData: FormData): Promise
     return { message: "Impossible de créer le compte avec ces informations." };
   }
 
-  const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
+  const passwordHash = await hashPassword(password);
   const user = await db.user.create({
     data: { name, email, passwordHash },
-    select: { id: true },
+    select: { id: true, sessionVersion: true },
   });
 
-  await createSession(user.id);
+  await createSession(user.id, user.sessionVersion);
   redirect("/dashboard");
 }
 
@@ -127,7 +122,7 @@ export async function login(_state: AuthFormState, formData: FormData): Promise<
   }
   resetRateLimit(perVisitor);
 
-  await createSession(user.id);
+  await createSession(user.id, user.sessionVersion);
   redirect(safeNextPath(formData.get("next")) ?? "/dashboard");
 }
 
