@@ -15,7 +15,9 @@ export default function RegisterPage() {
     <Card>
       <CardHeader>
         <CardTitle className="text-[19px] tracking-[-0.015em]">Créer un compte</CardTitle>
-        <CardDescription className="text-[13px]">Bienvenue sur Social Master.</CardDescription>
+        <CardDescription className="text-[13px]">
+          Bienvenue sur Social Master. La création de compte se fait sur invitation.
+        </CardDescription>
       </CardHeader>
       <CardContent>
         <form action={action} className="space-y-3.5">
@@ -45,6 +47,13 @@ export default function RegisterPage() {
                 ))}
               </ul>
             )}
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="code" className="text-[12.5px] font-semibold text-foreground">
+              Code d&apos;invitation
+            </Label>
+            <Input id="code" name="code" autoComplete="off" />
+            {state?.errors?.code && <p className="text-[13px] text-destructive">{state.errors.code[0]}</p>}
           </div>
           {state?.message && <p className="text-[13px] text-destructive">{state.message}</p>}
           <Button type="submit" className="w-full" disabled={pending}>

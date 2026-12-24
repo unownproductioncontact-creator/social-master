@@ -35,20 +35,41 @@ export function verifyPkceS256(codeVerifier: string, codeChallenge: string): boo
   return safeEqual(createHash("sha256").update(codeVerifier).digest("base64url"), codeChallenge);
 }
 
+const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+/** Sites auxquels un accès peut être envoyé. `MCP_REDIRECT_HOSTS` (liste à virgules) en ajoute. */
+const TRUSTED_REDIRECT_HOSTS = ["claude.ai", "claude.com"];
+export const MAX_REDIRECT_URI_LENGTH = 2000;
+
+function trustedRedirectHosts(): string[] {
+  const extra = (process.env.MCP_REDIRECT_HOSTS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+  return [...TRUSTED_REDIRECT_HOSTS, ...extra];
+}
+
+export type RedirectDestination = { kind: "loopback" } | { kind: "site"; host: string };
+
 /**
- * URI de redirection acceptée à l'enregistrement d'un client : https, ou http sur la boucle locale
- * (applications natives, RFC 8252 — ex. Claude Code). Jamais de fragment ni d'autre schéma.
+ * Où partirait l'accès avec cette adresse de retour : une application de cet ordinateur (boucle locale,
+ * RFC 8252 — ex. Claude Code) ou un site https autorisé. `null` = adresse refusée. Vérifié à
+ * l'enregistrement du client ET à chaque demande d'autorisation.
  */
-export function isAcceptableRedirectUri(uri: string): boolean {
+export function redirectDestination(uri: string): RedirectDestination | null {
+  if (uri.length > MAX_REDIRECT_URI_LENGTH) return null;
   let url: URL;
   try {
     url = new URL(uri);
   } catch {
-    return false;
+    return null;
   }
-  if (url.hash) return false;
-  if (url.protocol === "https:") return true;
-  return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.hash || url.username || url.password) return null;
+  if (LOOPBACK_HOSTS.includes(url.hostname)) {
+    return url.protocol === "http:" || url.protocol === "https:" ? { kind: "loopback" } : null;
+  }
+  if (url.protocol !== "https:" || !trustedRedirectHosts().includes(url.hostname)) return null;
+  return { kind: "site", host: url.host };
+}
+
+export function isAcceptableRedirectUri(uri: string): boolean {
+  return redirectDestination(uri) !== null;
 }
 
 /** Construit l'URL de retour vers le client avec les paramètres donnés (code/state ou error/state). */

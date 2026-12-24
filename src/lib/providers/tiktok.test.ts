@@ -174,7 +174,7 @@ describe("startTikTokDraftVideo", () => {
   });
 
   function stubR2(sizeBytes: number) {
-    vi.mocked(headObject).mockResolvedValue({ outcome: "found", sizeBytes });
+    vi.mocked(headObject).mockResolvedValue({ outcome: "found", sizeBytes, contentType: "video/mp4" });
     vi.mocked(getObjectStream).mockImplementation(async (_key: string, range?: string) => {
       const [, a, b] = /bytes=(\d+)-(\d+)/.exec(range ?? "")!;
       const length = Number(b) - Number(a) + 1;

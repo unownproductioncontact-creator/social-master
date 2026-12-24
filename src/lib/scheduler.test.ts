@@ -20,6 +20,9 @@ let postTargetId: string;
 beforeAll(async () => {
   await getBoss().start();
   await getBoss().createQueue(PUBLISH_QUEUE, { retryLimit: 3, retryBackoff: true, retryDelay: 60, expireInSeconds: 600 });
+  // Lecture à vide : met la file en cache dans pg-boss. Sans elle, le premier envoi la relit par une
+  // AUTRE connexion pendant la transaction, ce que la base locale (une transaction à la fois) refuse.
+  await getBoss().getJobById(PUBLISH_QUEUE, "00000000-0000-4000-8000-000000000000");
   // Sur le serveur `prisma dev` local (moteur Postgres-compatible allégé), envoyer un job juste après
   // avoir créé une queue toute fraîche déclenche parfois un désync du protocole (bind/portal) —
   // jamais en usage réel, où la queue "publish" est créée une seule fois au démarrage du worker et

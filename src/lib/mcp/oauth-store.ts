@@ -174,3 +174,22 @@ export async function revokeGrant(userId: string, tokenId: string): Promise<bool
   const res = await db.oAuthToken.updateMany({ where: { id: tokenId, userId, revokedAt: null }, data: { revokedAt: new Date() } });
   return res.count === 1;
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Ménage quotidien (media-cleanup) : codes expirés, accès morts depuis longtemps, et clients enregistrés
+ * qui n'ont jamais abouti à un accès. Un client qui a servi garde son dernier accès, même mort, pendant
+ * 180 jours : sa reconnexion marche sans devoir ré-ajouter le connecteur.
+ */
+export async function purgeExpiredOAuth(now = new Date()): Promise<{ codes: number; tokens: number; clients: number }> {
+  const ago = (days: number) => new Date(now.getTime() - days * DAY_MS);
+  const codes = await db.oAuthAuthCode.deleteMany({ where: { expiresAt: { lt: ago(1) } } });
+  const tokens = await db.oAuthToken.deleteMany({
+    where: { OR: [{ refreshExpiresAt: { lt: ago(180) } }, { revokedAt: { lt: ago(180) } }] },
+  });
+  const clients = await db.oAuthClient.deleteMany({
+    where: { createdAt: { lt: ago(1) }, tokens: { none: {} }, authCodes: { none: {} } },
+  });
+  return { codes: codes.count, tokens: tokens.count, clients: clients.count };
+}

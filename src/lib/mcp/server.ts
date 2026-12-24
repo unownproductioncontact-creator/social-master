@@ -182,7 +182,10 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
   const fmt = (d: Date | null | undefined) => (d ? formatInTimeZone(d, tz, "yyyy-MM-dd HH:mm") : null);
   const app = appUrl();
 
-  const server = new McpServer({ name: "social-master", version: "1.0.0" }, { instructions: instructions(app) });
+  const server = new McpServer(
+    { name: "social-master", version: "1.0.0" },
+    { instructions: instructions(app), maxToolInputElements: 500 }
+  );
 
   // ------------------------------------------------------------------ lecture
 

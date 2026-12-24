@@ -19,24 +19,14 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  // L'app n'utilise pas next/image : l'optimiseur (`/_next/image`) reste coupé, il décoderait côté
+  // serveur des images demandées par n'importe qui.
+  images: { unoptimized: true },
   async headers() {
     return [
       {
         source: "/:path*",
         headers: securityHeaders,
-      },
-      {
-        // Proxy public des médias R2 (voir src/lib/storage.ts et CLAUDE.md §3) : les fichiers
-        // servis ici viennent des uploads utilisateur, donc jamais exécutés/interprétés par le
-        // navigateur (nosniff déjà couvert ci-dessus par le matcher global, répété ici pour rendre
-        // l'intention explicite sur cette route précise) et affichés inline (pas de
-        // téléchargement forcé — Instagram/TikTok/l'aperçu navigateur doivent pouvoir les lire
-        // directement).
-        source: "/api/m/:path*",
-        headers: [
-          { key: "Content-Disposition", value: "inline" },
-          { key: "X-Content-Type-Options", value: "nosniff" },
-        ],
       },
     ];
   },

@@ -7,6 +7,7 @@ import {
   isAcceptableRedirectUri,
   protectedResourceMetadata,
   randomToken,
+  redirectDestination,
   sha256Hex,
   verifyPkceS256,
 } from "@/lib/mcp/oauth-core";
@@ -39,6 +40,33 @@ describe("URI de redirection", () => {
     expect(isAcceptableRedirectUri("javascript:alert(1)")).toBe(false);
     expect(isAcceptableRedirectUri("https://claude.ai/cb#frag")).toBe(false);
     expect(isAcceptableRedirectUri("pas une url")).toBe(false);
+  });
+
+  it("n'envoie un accès qu'à claude.ai, claude.com ou une application locale", () => {
+    expect(redirectDestination("https://claude.ai/api/mcp/auth_callback")).toEqual({ kind: "site", host: "claude.ai" });
+    expect(redirectDestination("https://claude.com/api/mcp/auth_callback")).toEqual({ kind: "site", host: "claude.com" });
+    expect(redirectDestination("http://127.0.0.1:33418/callback")).toEqual({ kind: "loopback" });
+    for (const uri of [
+      "https://evil.example/callback",
+      "https://claude.ai.evil.example/cb",
+      "https://claude.ai@evil.example/cb",
+      "https://evil@claude.ai/cb",
+      "https://faux-claude.ai/cb",
+      "ftp://localhost/cb",
+      `https://claude.ai/${"a".repeat(2000)}`,
+    ]) {
+      expect(redirectDestination(uri)).toBeNull();
+    }
+  });
+
+  it("MCP_REDIRECT_HOSTS ajoute un site autorisé", () => {
+    process.env.MCP_REDIRECT_HOSTS = "outil.example, autre.example";
+    try {
+      expect(redirectDestination("https://outil.example/cb")).toEqual({ kind: "site", host: "outil.example" });
+      expect(redirectDestination("https://evil.example/cb")).toBeNull();
+    } finally {
+      delete process.env.MCP_REDIRECT_HOSTS;
+    }
   });
 
   it("buildRedirect conserve la requête existante et n'ajoute que les paramètres définis", () => {

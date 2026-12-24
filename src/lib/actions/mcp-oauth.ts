@@ -6,6 +6,7 @@ import { verifySession } from "@/lib/dal";
 import { db } from "@/lib/db";
 import { buildRedirect } from "@/lib/mcp/oauth-core";
 import { createAuthorizationCode, revokeGrant } from "@/lib/mcp/oauth-store";
+import { notifyTelegram } from "@/lib/telegram";
 import { authorizeParamsFromForm, validateAuthorizeRequest } from "@/lib/mcp/authorize-request";
 
 /** « Autoriser » sur la page de consentement : émet un code pour l'utilisateur CONNECTÉ, puis retour au client. */
@@ -23,6 +24,10 @@ export async function approveMcpAuthorization(formData: FormData): Promise<void>
     redirectUri: v.redirectUri,
     codeChallenge: v.codeChallenge,
   });
+  const destination = v.destination.kind === "loopback" ? "une application installée sur un ordinateur" : v.destination.host;
+  await notifyTelegram(
+    `🔑 Nouvel accès à Social Master accordé à « ${v.clientName} » (${destination}).\nPas vous ? Révoquez-le dans Paramètres → Claude.`
+  );
   redirect(buildRedirect(v.redirectUri, { code, state: v.state }));
 }
 

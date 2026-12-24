@@ -16,7 +16,11 @@ export async function POST(req: Request): Promise<Response> {
   if (!auth) return unauthorized();
 
   const server = await buildMcpServer(auth.userId);
-  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+    enableJsonResponse: true,
+    maxRequestBodySize: 256 * 1024, // les outils ne reçoivent que du texte (légendes, identifiants)
+  });
   await server.connect(transport);
   const response = await transport.handleRequest(req, {
     authInfo: {

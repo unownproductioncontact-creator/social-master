@@ -193,6 +193,8 @@ beforeAll(async () => {
     retryDelay: 60,
     expireInSeconds: 600,
   });
+  // Met la file en cache dans pg-boss avant la première transaction (voir scheduler.test.ts).
+  await getBoss().getJobById(PUBLISH_QUEUE, "00000000-0000-4000-8000-000000000000");
   // Délai anti-flake documenté (voir scheduler.test.ts) : laisser le DDL de la queue "se poser"
   // avant le premier envoi transactionnel.
   await new Promise((resolve) => setTimeout(resolve, 500));

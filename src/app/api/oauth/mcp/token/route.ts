@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { clientAuthenticated, exchangeAuthorizationCode, findClient, refreshAccessToken } from "@/lib/mcp/oauth-store";
-import { jsonResponse, preflight } from "@/lib/mcp/http";
+import { jsonResponse, preflight, readTextLimited } from "@/lib/mcp/http";
 
 /**
  * Point de jeton OAuth (CLAUDE.md §29) : `authorization_code` (+ PKCE S256) et `refresh_token`
@@ -8,12 +8,9 @@ import { jsonResponse, preflight } from "@/lib/mcp/http";
  * en-tête Basic. Réponses sans cache.
  */
 export async function POST(req: NextRequest) {
-  let form: URLSearchParams;
-  try {
-    form = new URLSearchParams(await req.text());
-  } catch {
-    return jsonResponse({ error: "invalid_request" }, 400);
-  }
+  const text = await readTextLimited(req, 16 * 1024).catch(() => null);
+  if (text === null) return jsonResponse({ error: "invalid_request" }, 400);
+  const form = new URLSearchParams(text);
 
   // Identifiants client : corps (client_id/client_secret) ou en-tête Basic.
   let clientId = form.get("client_id");

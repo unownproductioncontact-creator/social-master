@@ -14,7 +14,8 @@ const CAPABILITIES = [
   "Consulter votre médiathèque, vos publications, l'historique et les échecs",
   "Préparer et modifier des brouillons (légende, hashtags, médias, plateformes)",
   "Programmer, reprogrammer ou annuler une programmation",
-  "Publier immédiatement sur Instagram et YouTube, et envoyer des brouillons TikTok",
+  "Publier immédiatement sur Instagram, YouTube et Facebook, et envoyer des brouillons TikTok",
+  "Modifier vos vidéos YouTube déjà en ligne (titre, description, visibilité, miniature)",
 ];
 
 /**
@@ -80,14 +81,20 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
+                <div className="rounded-lg border border-border bg-muted/50 px-3 py-2.5">
+                  <p className="text-[12px] text-muted-foreground">L&apos;accès sera envoyé à</p>
+                  <p className="text-[15px] font-semibold break-all text-foreground">
+                    {v.destination.kind === "loopback" ? "une application de cet ordinateur" : v.destination.host}
+                  </p>
+                </div>
                 <ul className="list-disc space-y-1.5 pl-5 text-[13px] text-foreground">
                   {CAPABILITIES.map((c) => (
                     <li key={c}>{c}</li>
                   ))}
                 </ul>
                 <p className="text-[12px] text-muted-foreground">
-                  Claude vous demande confirmation avant chaque action qui publie ou programme. Vous pouvez
-                  révoquer cet accès à tout moment dans Paramètres.
+                  N&apos;autorisez que si vous venez vous-même de lancer cette connexion. Si vous êtes arrivé ici
+                  par un lien reçu, refusez. Vous pouvez révoquer cet accès à tout moment dans Paramètres.
                 </p>
                 <div className="flex gap-2">
                   <form action={denyMcpAuthorization} className="flex-1">

@@ -104,7 +104,7 @@ export async function objectExists(key: string): Promise<boolean> {
 }
 
 export type HeadObjectResult =
-  | { outcome: "found"; sizeBytes: number }
+  | { outcome: "found"; sizeBytes: number; contentType: string | null }
   | { outcome: "not_found" }
   /** Échec réseau/R2 indéterminé (ni confirmation ni infirmation de présence) — voir l'appelant dans complete/route.ts : tolérant, ne doit pas bloquer l'utilisateur pour un aléa R2. */
   | { outcome: "error"; error: unknown };
@@ -120,7 +120,7 @@ export async function headObject(key: string): Promise<HeadObjectResult> {
   const client = getClient();
   try {
     const result = await client.send(new HeadObjectCommand({ Bucket: getBucket(), Key: key }));
-    return { outcome: "found", sizeBytes: result.ContentLength ?? 0 };
+    return { outcome: "found", sizeBytes: result.ContentLength ?? 0, contentType: result.ContentType ?? null };
   } catch (error) {
     if (error instanceof NotFound) {
       return { outcome: "not_found" };

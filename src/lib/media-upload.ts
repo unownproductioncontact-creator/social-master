@@ -6,6 +6,7 @@ import { isAcceptedUploadType, MAX_UPLOAD_SIZE_BYTES } from "@/lib/media-validat
 import { checkRateLimit } from "@/lib/rate-limit";
 import { describeStoredMedia } from "@/lib/media-import/describe";
 import { MediaImportError } from "@/lib/media-import/errors";
+import { isServableMediaType } from "@/lib/media-served-type";
 
 /**
  * Envoi direct d'un média vers R2 (URL présignée), SCOPÉ PAR userId — partagé par la médiathèque web
@@ -30,7 +31,15 @@ const PRESIGN_RATE_LIMIT = { max: 30, windowMs: 60 * 1000 };
 const USER_STORAGE_CAP_BYTES = 9 * 1024 ** 3;
 
 async function getUserStorageUsageBytes(userId: string): Promise<number> {
-  const { _sum } = await db.mediaAsset.aggregate({ where: { userId, status: "READY" }, _sum: { sizeBytes: true } });
+  // Envois en cours (moins d'une heure) compris : sinon plusieurs demandes lancées ensemble dépassent le
+  // plafond. Plus ancien, l'envoi est considéré abandonné, comme dans media-cleanup-job.
+  const { _sum } = await db.mediaAsset.aggregate({
+    where: {
+      userId,
+      OR: [{ status: "READY" }, { status: "UPLOADING", createdAt: { gt: new Date(Date.now() - 60 * 60 * 1000) } }],
+    },
+    _sum: { sizeBytes: true },
+  });
   return _sum.sizeBytes ?? 0;
 }
 
@@ -115,6 +124,20 @@ export async function completeUploadForUser(
     });
   }
   const sizeBytes = head.outcome === "found" ? head.sizeBytes : asset.sizeBytes;
+
+  // L'adresse d'envoi ne fige ni le type ni la taille : on contrôle ce qui a réellement été déposé.
+  if (head.outcome === "found") {
+    const refusal = !isServableMediaType(head.contentType)
+      ? { status: 415, error: "Type de fichier non supporté." }
+      : sizeBytes > MAX_UPLOAD_SIZE_BYTES
+        ? { status: 413, error: "Fichier trop volumineux." }
+        : null;
+    if (refusal) {
+      await deleteObject(asset.storageKey).catch(() => {});
+      await db.mediaAsset.update({ where: { id: mediaAssetId }, data: { status: "FAILED", importError: refusal.error } });
+      return { ok: false, ...refusal };
+    }
+  }
 
   let described: { mime: string; width: number | null; height: number | null; durationSec: number | null } | null = null;
   if (options.describe && head.outcome === "found") {

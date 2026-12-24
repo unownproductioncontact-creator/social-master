@@ -2,18 +2,23 @@
 
 import * as z from "zod";
 import bcrypt from "bcryptjs";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { createSession, deleteSession } from "@/lib/session";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { checkRateLimit, isRateLimited, resetRateLimit } from "@/lib/rate-limit";
+import { clientIp } from "@/lib/client-ip";
+import { signupAccess } from "@/lib/signup-access";
+import { safeNextPath } from "@/lib/safe-next-path";
 
 const SALT_ROUNDS = 12;
 
-// Compte unique (usage perso, pas de SaaS pour l'instant — voir CLAUDE.md §1) : pas de header IP
-// fiable dans une Server Action, donc pas de clé par IP. Le rate-limiting cible le brute-force
-// sur le login (clé par email) et le spam de créations de compte (clé globale, proportionné vu
-// qu'un seul compte existera en pratique).
+// Connexion : seuls les ÉCHECS comptent. Limite serrée par visiteur (e-mail + IP), et plafond plus haut
+// par e-mail toutes IP confondues : un tiers qui connaît l'adresse ne bloque pas le propriétaire en 8 essais.
 const LOGIN_RATE_LIMIT = { max: 8, windowMs: 15 * 60 * 1000 };
+const LOGIN_EMAIL_RATE_LIMIT = { max: 60, windowMs: 15 * 60 * 1000 };
+/** Empreinte bcrypt sans mot de passe correspondant : même durée de réponse quand le compte n'existe pas. */
+const DUMMY_HASH = "$2b$12$LQv3c1yqBWVHxkd0LHAkCOYz6TtxMQJqhN8/LewdBPj4J/HS.iK8i";
 const SIGNUP_RATE_LIMIT = { max: 10, windowMs: 60 * 60 * 1000 };
 const SIGNUP_RATE_LIMIT_KEY = "signup";
 
@@ -46,6 +51,7 @@ export type AuthFormState =
         name?: string[];
         email?: string[];
         password?: string[];
+        code?: string[];
       };
       message?: string;
     }
@@ -56,6 +62,11 @@ export async function signup(_state: AuthFormState, formData: FormData): Promise
   if (!signupLimit.allowed) {
     return { message: rateLimitMessage(signupLimit.retryAfterSec ?? 3600) };
   }
+
+  // Inscription sur invitation (SIGNUP_CODE) : la page reste publique, la création de compte non.
+  const access = signupAccess(formData.get("code"));
+  if (access === "closed") return { message: "Les inscriptions sont fermées pour le moment." };
+  if (access === "wrong_code") return { errors: { code: ["Code d'invitation invalide."] } };
 
   const validated = SignupSchema.safeParse({
     name: formData.get("name"),
@@ -100,23 +111,21 @@ export async function login(_state: AuthFormState, formData: FormData): Promise<
 
   const { email, password } = validated.data;
 
-  // Clé par email normalisé (déjà lowercased/trimmed par le schéma Zod) : limite le brute-force
-  // par cible plutôt que globalement, pour ne pas bloquer un utilisateur légitime à cause des
-  // tentatives d'un attaquant visant un autre email.
-  const loginLimit = checkRateLimit(`login:${email}`, LOGIN_RATE_LIMIT);
-  if (!loginLimit.allowed) {
-    return { message: rateLimitMessage(loginLimit.retryAfterSec ?? 900) };
-  }
+  const perVisitor = `login:${email}:${clientIp(await headers())}`;
+  const perEmail = `login:${email}`;
+  const blocked = [isRateLimited(perVisitor, LOGIN_RATE_LIMIT), isRateLimited(perEmail, LOGIN_EMAIL_RATE_LIMIT)].find(
+    (limit) => !limit.allowed
+  );
+  if (blocked) return { message: rateLimitMessage(blocked.retryAfterSec ?? 900) };
 
   const user = await db.user.findUnique({ where: { email } });
-  if (!user) {
+  const passwordMatches = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+  if (!user || !passwordMatches) {
+    checkRateLimit(perVisitor, LOGIN_RATE_LIMIT);
+    checkRateLimit(perEmail, LOGIN_EMAIL_RATE_LIMIT);
     return { message: "Email ou mot de passe incorrect." };
   }
-
-  const passwordMatches = await bcrypt.compare(password, user.passwordHash);
-  if (!passwordMatches) {
-    return { message: "Email ou mot de passe incorrect." };
-  }
+  resetRateLimit(perVisitor);
 
   await createSession(user.id);
   redirect(safeNextPath(formData.get("next")) ?? "/dashboard");
@@ -125,13 +134,4 @@ export async function login(_state: AuthFormState, formData: FormData): Promise<
 export async function logout(): Promise<void> {
   await deleteSession();
   redirect("/login");
-}
-
-/**
- * Page de retour après connexion (?next=) : chemin RELATIF à l'app uniquement — jamais une URL externe
- * ni « //hôte » (redirection ouverte).
- */
-function safeNextPath(value: FormDataEntryValue | null): string | null {
-  if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) return null;
-  return value;
 }

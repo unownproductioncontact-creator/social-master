@@ -1,5 +1,6 @@
 import "server-only";
 import { findClient } from "@/lib/mcp/oauth-store";
+import { redirectDestination, type RedirectDestination } from "@/lib/mcp/oauth-core";
 
 /**
  * Validation d'une demande d'autorisation (/oauth/authorize), partagée par la page de consentement et
@@ -17,7 +18,7 @@ export type AuthorizeParams = {
 };
 
 export type AuthorizeValidation =
-  | { ok: true; clientId: string; clientName: string; redirectUri: string; codeChallenge: string; state?: string }
+  | { ok: true; clientId: string; clientName: string; redirectUri: string; destination: RedirectDestination; codeChallenge: string; state?: string }
   | { ok: false; fatal: string }
   | { ok: false; redirectUri: string; state?: string; redirectError: string };
 
@@ -28,6 +29,9 @@ export async function validateAuthorizeRequest(params: AuthorizeParams): Promise
   if (!params.redirect_uri || !client.redirectUris.includes(params.redirect_uri)) {
     return { ok: false, fatal: "Adresse de retour non autorisée pour cette application." };
   }
+  // Revérifié ici : un client a pu être enregistré avant que la liste des sites autorisés existe.
+  const destination = redirectDestination(params.redirect_uri);
+  if (!destination) return { ok: false, fatal: "Cette application enverrait l'accès à un site non autorisé." };
   const back = { redirectUri: params.redirect_uri, state: params.state };
   if (params.response_type !== "code") return { ok: false, ...back, redirectError: "unsupported_response_type" };
   if (!params.code_challenge || params.code_challenge_method !== "S256") {
@@ -38,6 +42,7 @@ export async function validateAuthorizeRequest(params: AuthorizeParams): Promise
     clientId: client.id,
     clientName: client.name,
     redirectUri: params.redirect_uri,
+    destination,
     codeChallenge: params.code_challenge,
     state: params.state,
   };

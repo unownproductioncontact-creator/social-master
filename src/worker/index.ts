@@ -19,6 +19,7 @@ import { runReconciliation } from "@/worker/reconcile-job";
 import { runTokenRefresh } from "@/worker/token-refresh-job";
 import { runStorageCheck } from "@/worker/storage-check-job";
 import { runMediaCleanup } from "@/worker/media-cleanup-job";
+import { purgeExpiredOAuth } from "@/lib/mcp/oauth-store";
 import { runMediaImport } from "@/worker/media-import-job";
 import { runOrphanSweep } from "@/worker/orphan-sweep-job";
 import { runYouTubeThumbnailRetry } from "@/worker/youtube-thumbnail-job";
@@ -101,6 +102,10 @@ export async function startWorker(): Promise<void> {
   });
 
   await boss.work(MEDIA_CLEANUP_QUEUE, every(MEDIA_CLEANUP_QUEUE), async () => {
+    // Ménage indépendant de celui des médias : l'échec de l'un n'empêche pas l'autre.
+    await purgeExpiredOAuth()
+      .then((n) => console.log(`[oauth-cleanup] ${n.codes} code(s), ${n.tokens} accès, ${n.clients} client(s) purgé(s)`))
+      .catch((err) => console.error("[oauth-cleanup] échec", err));
     await runMediaCleanup();
   });
 

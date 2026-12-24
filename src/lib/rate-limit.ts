@@ -63,6 +63,19 @@ export function checkRateLimit(key: string, options: RateLimitOptions): RateLimi
   return { allowed: false, retryAfterSec };
 }
 
+/** Regarde si `key` est bloquée, sans compter de tentative (ex. ne compter ensuite que les échecs). */
+export function isRateLimited(key: string, options: RateLimitOptions): RateLimitResult {
+  const now = Date.now();
+  const entry = store.get(key);
+  if (!entry || entry.resetAt <= now || entry.count < options.max) return { allowed: true };
+  return { allowed: false, retryAfterSec: Math.ceil((entry.resetAt - now) / 1000) };
+}
+
+/** Oublie les tentatives de `key` (ex. après une connexion réussie). */
+export function resetRateLimit(key: string): void {
+  store.delete(key);
+}
+
 /** Réservé aux tests : vide entièrement le store pour isoler les cas. */
 export function _resetRateLimitStoreForTests(): void {
   store.clear();
