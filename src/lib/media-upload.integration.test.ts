@@ -47,7 +47,7 @@ beforeEach(() => {
 });
 
 /** Demande d'envoi puis dépôt du fichier, comme le navigateur ou l'outil du Mac. */
-async function upload(body: Uint8Array, mimeType: string, meta: { width?: number; height?: number } = {}): Promise<{ id: string; key: string }> {
+async function upload(body: Uint8Array, mimeType: string, meta: { width?: number; height?: number; durationSec?: number } = {}): Promise<{ id: string; key: string }> {
   const started = await startUploadForUser(userId, { fileName: "fichier", mimeType, sizeBytes: body.length, ...meta });
   if (!started.ok) throw new Error(started.error);
   const { storageKey } = await db.mediaAsset.findUniqueOrThrow({ where: { id: started.mediaAssetId } });
@@ -91,6 +91,15 @@ describe.each([
     const heic = new TextEncoder().encode(`\u0000\u0000\u0000\u0018ftypheic${"\u0000".repeat(80)}`);
     const { id } = await upload(heic, "image/jpeg");
     expect(await completeUploadForUser(userId, id, options)).toMatchObject({ ok: false, status: 415, error: expect.stringMatching(/HEIC.*JPEG/) });
+  });
+});
+
+describe("completeUploadForUser — vidéo fragmentée (durée absente de l'en-tête)", () => {
+  it("la durée lue par le navigateur est gardée, sinon un Reel Facebook deviendrait une vidéo classique", async () => {
+    const fragmented = video.slice();
+    new DataView(fragmented.buffer).setUint32(Buffer.from(fragmented).indexOf("mvhd") + 20, 0);
+    const { id } = await upload(fragmented, "video/mp4", { width: 128, height: 72, durationSec: 12.5 });
+    expect(await completeUploadForUser(userId, id, { describe: false })).toMatchObject({ ok: true, media: { durationSec: 12.5 } });
   });
 });
 

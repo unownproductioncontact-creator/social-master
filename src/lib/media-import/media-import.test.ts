@@ -138,6 +138,13 @@ describe("parseVideoMeta (en-têtes MP4/MOV par lectures partielles)", () => {
     }
   });
 
+  it.each([0, 0xffffffff])("durée non renseignée (vidéo fragmentée, mvhd = %s) → inconnue, jamais 0 s", async (duration) => {
+    const full = new Uint8Array(await readFile(path.join(FIXTURES, "landscape-faststart.mp4")));
+    const mvhd = Buffer.from(full).indexOf("mvhd");
+    new DataView(full.buffer, full.byteOffset).setUint32(mvhd + 20, duration);
+    expect(await parseVideoMeta(readerOf(full))).toEqual({ durationSec: null, width: 128, height: 72 });
+  });
+
   it("octets en trop après une vidéo entière → acceptée", async () => {
     const full = new Uint8Array(await readFile(path.join(FIXTURES, "landscape-faststart.mp4")));
     const padded = new Uint8Array(full.length + 40).fill(0x7f);

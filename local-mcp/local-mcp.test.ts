@@ -339,6 +339,24 @@ describe("sm-youtube-id", () => {
   });
 });
 
+describe("sm-youtube-id sur un post présent sur deux chaînes", () => {
+  const target = (id: string, status: string, published_at: string | null) => ({
+    platform: "YOUTUBE", status, published_at, url: `https://www.youtube.com/shorts/${id}`, youtube_live: { upload_status: "processed" },
+  });
+  it.each([
+    ["la vidéo programmée, pas celle déjà publiée", [target("ancienne", "PUBLISHED", "2026-12-01 18:00"), target("nouvelle", "PLATFORM_SCHEDULED", null)]],
+    ["la dernière publiée", [target("ancienne", "PUBLISHED", "2026-12-01 18:00"), target("nouvelle", "PUBLISHED", "2026-12-03 18:00")]],
+  ])("renvoie %s", async (_name, targets) => {
+    connect({ expires_at: Date.now() + 3_600_000 });
+    intercept = (req, _body, res) => {
+      if (req.url !== "/api/mcp") return false;
+      json(res, 200, { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify({ targets }) }] } });
+      return true;
+    };
+    expect(await runNode([SM_YOUTUBE_ID, "post-1"])).toMatchObject({ code: 0, out: "nouvelle\n" });
+  });
+});
+
 describe("serveur MCP local", () => {
   async function withServer<T>(task: (call: (name: string, args?: Record<string, unknown>) => Promise<string>) => Promise<T>): Promise<T> {
     const client = new Client({ name: "test", version: "1.0.0" });

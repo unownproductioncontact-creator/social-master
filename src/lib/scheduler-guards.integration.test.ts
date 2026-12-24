@@ -162,6 +162,21 @@ describe("déplacer un post avec un brouillon TikTok", () => {
     expect(await jobs(id)).toHaveLength(2);
   });
 
+  it("brouillon déjà déposé sur un autre compte : c'est le compte de la cible en attente qui est mesuré", async () => {
+    const day = inHours(72);
+    for (let i = 0; i < 5; i++) await schedulePost(await draft(["TIKTOK"]), new Date(day.getTime() + i * 60_000), TZ);
+    const other = await db.socialAccount.create({
+      data: { userId, platform: "TIKTOK", platformAccountId: "g_TIKTOK_2", username: "clips", accessTokenEnc: "x" },
+    });
+    const id = await draft(["TIKTOK"]);
+    await db.postTarget.update({ where: { id: (await target(id, "TIKTOK")).id }, data: { status: "SENT_TO_INBOX" } });
+    await db.postTarget.create({
+      data: { postId: id, socialAccountId: other.id, platform: "TIKTOK", contentType: "TIKTOK_VIDEO", publishMode: "TIKTOK_DRAFT" },
+    });
+    expect(await schedulePost(id, inHours(24 * 10), TZ)).toEqual({});
+    expect(await reschedulePost(id, day, TZ)).toEqual({});
+  });
+
   it("le post déplacé ne se compte pas lui-même : décaler le 5e brouillon du jour d'une heure est permis", async () => {
     const day = inHours(72);
     const ids: string[] = [];

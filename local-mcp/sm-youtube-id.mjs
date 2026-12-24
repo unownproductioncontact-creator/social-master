@@ -39,7 +39,12 @@ let last = "";
 for (;;) {
   try {
     const post = await getPost();
-    const target = (post.targets ?? []).find((t) => t.platform === "YOUTUBE");
+    // Un post peut être sur deux chaînes : la vidéo voulue est celle qui vient d'être programmée, sinon la
+    // dernière publiée (dates « AAAA-MM-JJ HH:mm », comparables telles quelles).
+    const youtube = (post.targets ?? []).filter((t) => t.platform === "YOUTUBE");
+    const target =
+      youtube.find((t) => t.status !== "PUBLISHED") ??
+      youtube.sort((a, b) => String(b.published_at ?? "").localeCompare(String(a.published_at ?? "")))[0];
     if (!target) {
       console.error("Ce post n'a pas de cible YouTube.");
       process.exit(2);

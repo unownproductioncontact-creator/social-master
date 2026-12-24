@@ -1075,6 +1075,8 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
         const target = await db.postTarget.findFirst({
           where: { postId: media, platform: "INSTAGRAM", post: { userId } },
           select: { platformPostId: true, socialAccountId: true },
+          // Deux comptes possibles sur un post : d'abord celui qui est déjà en ligne.
+          orderBy: { platformPostId: { sort: "asc", nulls: "last" } },
         });
         if (target) {
           if (!target.platformPostId) return fail("Ce post n'est pas encore publié sur Instagram.");
