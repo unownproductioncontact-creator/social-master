@@ -6,7 +6,7 @@ import { completeUploadForUser } from "@/lib/media-upload";
 export async function POST(_req: Request, ctx: RouteContext<"/api/media/[id]/complete">) {
   const session = await verifySession();
   const { id } = await ctx.params;
-  // Le navigateur fournit déjà type et métadonnées au presign : pas de description côté serveur ici.
+  // Le navigateur a déjà fourni les dimensions au presign : le serveur ne relit pas les images entières.
   const result = await completeUploadForUser(session.userId, id, { describe: false });
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
   // URL publique (proxy /api/m/) : le composer en masse en a besoin immédiatement pour prévisualiser.

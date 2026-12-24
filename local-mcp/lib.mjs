@@ -85,6 +85,11 @@ export function authorizeUrl(base, { clientId, redirectUri, challenge, state }) 
   return url.toString();
 }
 
+/** Date à l'heure du Mac, et qui le dit (l'heure UTC faisait choisir la mauvaise version d'un export). */
+export function localTime(date, timeZone) {
+  return `${date.toLocaleString("sv-SE", { dateStyle: "short", timeStyle: "short", timeZone })} (heure du Mac)`;
+}
+
 /** Conseils de compatibilité selon la taille (limites vérifiées : Reel Instagram 300 Mo, photo Instagram 8 Mo). */
 export function sizeHints(mime, sizeBytes) {
   const mb = sizeBytes / (1024 * 1024);

@@ -1,6 +1,8 @@
 // Limites vérifiées le 07/07/2026 sur developers.facebook.com et developers.tiktok.com (voir CLAUDE.md §2).
 
-export const MAX_UPLOAD_SIZE_BYTES = 4 * 1024 * 1024 * 1024; // 4 Go (plafond vidéo TikTok, le plus large des deux plateformes)
+/** 2 Go, partout (web, Mac, import par lien) : la taille est un Int en base, un fichier plus gros y provoque une erreur. */
+export const MAX_UPLOAD_SIZE_BYTES = 2_000_000_000;
+const TIKTOK_MAX_VIDEO_BYTES = 4 * 1024 * 1024 * 1024;
 
 export const ACCEPTED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 export const ACCEPTED_VIDEO_TYPES = ["video/mp4", "video/quicktime", "video/webm"];
@@ -52,7 +54,7 @@ export function checkTikTokVideoCompatibility(meta: MediaMeta, maxDurationSec?: 
   if (!ACCEPTED_VIDEO_TYPES.includes(meta.mimeType)) {
     issues.push({ level: "error", message: "Format vidéo non supporté par TikTok." });
   }
-  if (meta.sizeBytes > MAX_UPLOAD_SIZE_BYTES) {
+  if (meta.sizeBytes > TIKTOK_MAX_VIDEO_BYTES) {
     issues.push({ level: "error", message: "Vidéo trop lourde pour TikTok (max 4 Go)." });
   }
   if (meta.durationSec != null && maxDurationSec != null && meta.durationSec > maxDurationSec) {

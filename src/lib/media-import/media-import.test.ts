@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { resolveShareLink } from "@/lib/media-import/share-link";
 import { isPublicIp } from "@/lib/media-import/network-guard";
-import { fileNameFromContentDisposition, finalFileName, looksLikeHtml, sniffMediaType } from "@/lib/media-import/sniff";
+import { HEIC_MESSAGE, fileNameFromContentDisposition, finalFileName, looksLikeHtml, sniffMediaType, unsupportedFormatMessage } from "@/lib/media-import/sniff";
 import { parseVideoMeta, type ByteReader } from "@/lib/media-import/mp4-meta";
 
 const FIXTURES = path.resolve(__dirname, "../../test/fixtures");
@@ -79,6 +79,21 @@ describe("sniffMediaType / looksLikeHtml / noms de fichiers", () => {
     expect(sniffMediaType(new TextEncoder().encode("GIF89a......"))).toBeNull();
   });
 
+  it("photo HEIC/AVIF et son M4A : même conteneur qu'un MP4, mais pas des vidéos", () => {
+    const ftyp = (brand: string) => new TextEncoder().encode(`\u0000\u0000\u0000\u0018ftyp${brand}\u0000\u0000\u0000\u0000`);
+    for (const brand of ["heic", "heix", "mif1", "msf1", "avif"]) {
+      expect(sniffMediaType(ftyp(brand)), brand).toBeNull();
+      expect(unsupportedFormatMessage(ftyp(brand)), brand).toBe(HEIC_MESSAGE);
+    }
+    expect(HEIC_MESSAGE).toContain("JPEG");
+    expect(sniffMediaType(ftyp("M4A "))).toBeNull();
+    expect(unsupportedFormatMessage(ftyp("M4A "))).toMatch(/Format non supporté/);
+    for (const brand of ["isom", "iso6", "mp42", "avc1", "M4V ", "MSNV", "dash", "3gp5", "XAVC"]) {
+      expect(sniffMediaType(ftyp(brand)), brand).toBe("video/mp4");
+    }
+    expect(sniffMediaType(ftyp("qt  "))).toBe("video/quicktime");
+  });
+
   it("détecte une page web renvoyée à la place du fichier (lien non public)", () => {
     expect(looksLikeHtml(new TextEncoder().encode("\n  <!DOCTYPE html><html>"))).toBe(true);
     expect(looksLikeHtml(new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]))).toBe(false);
@@ -109,9 +124,24 @@ describe("parseVideoMeta (en-têtes MP4/MOV par lectures partielles)", () => {
     expect(await parseVideoMeta(await fileReader("sample.mov"))).toEqual({ durationSec: 1.5, width: 64, height: 48 });
   });
 
-  it("fichier sans moov → métadonnées nulles, sans planter", async () => {
-    const junk = new Uint8Array(64);
-    const reader: ByteReader = { size: junk.length, read: async (o, l) => junk.slice(o, o + l) };
-    expect(await parseVideoMeta(reader)).toEqual({ durationSec: null, width: null, height: null });
+  const readerOf = (buf: Uint8Array): ByteReader => ({ size: buf.length, read: async (o, l) => buf.slice(o, o + l) });
+
+  it("fichier sans moov → refusé comme vidéo illisible", async () => {
+    await expect(parseVideoMeta(readerOf(new Uint8Array(64)))).rejects.toThrow(/incomplète ou illisible/);
+  });
+
+  it.each(["landscape-faststart.mp4", "portrait-rotated.mp4", "sample.mov"])("%s coupée → refusée, où que soit la coupure", async (name) => {
+    const full = new Uint8Array(await readFile(path.join(FIXTURES, name)));
+    for (const ratio of [0.4, 0.7, 0.9, 0.99]) {
+      const cut = full.slice(0, Math.floor(full.length * ratio));
+      await expect(parseVideoMeta(readerOf(cut)), `${name} à ${ratio}`).rejects.toThrow(/incomplète ou illisible/);
+    }
+  });
+
+  it("octets en trop après une vidéo entière → acceptée", async () => {
+    const full = new Uint8Array(await readFile(path.join(FIXTURES, "landscape-faststart.mp4")));
+    const padded = new Uint8Array(full.length + 40).fill(0x7f);
+    padded.set(full);
+    expect(await parseVideoMeta(readerOf(padded))).toEqual({ durationSec: 2, width: 128, height: 72 });
   });
 });

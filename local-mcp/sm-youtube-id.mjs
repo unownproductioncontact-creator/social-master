@@ -9,7 +9,7 @@
 // Codes de sortie : 0 = identifiant affiché ; 2 = cible YouTube en échec ou absente ; 3 = délai dépassé ;
 // 4 = connexion à Social Master requise (lancer sm-upload.mjs --login).
 
-import { accessToken, BASE, NeedLoginError } from "./client.mjs";
+import { api, NeedLoginError } from "./client.mjs";
 
 const args = process.argv.slice(2);
 const postId = args.find((a) => !a.startsWith("--"));
@@ -24,15 +24,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Appelle l'outil get_post du connecteur (même serveur MCP que Claude). */
 async function getPost() {
-  const token = await accessToken();
-  const res = await fetch(`${BASE}/api/mcp`, {
+  const json = await api("/api/mcp", {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_post", arguments: { post_id: postId } } }),
-    signal: AbortSignal.timeout(30_000),
   });
-  if (res.status === 401) throw new NeedLoginError("Jeton refusé.");
-  const json = await res.json();
   const text = json?.result?.content?.[0]?.text ?? "";
   if (json?.result?.isError) throw new Error(text || "get_post en erreur");
   return JSON.parse(text);

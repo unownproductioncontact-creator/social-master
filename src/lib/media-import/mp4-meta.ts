@@ -4,7 +4,11 @@
  * « faststart », sinon à la fin), puis on y lit la durée (`mvhd`) et les dimensions de la piste vidéo
  * (`tkhd` d'une piste dont `hdlr` = « vide »), en appliquant la rotation de la matrice d'affichage
  * (vidéos de téléphone filmées en portrait : codées en paysage + rotation 90°). PUR (lecteur injecté).
+ * Une vidéo coupée (export interrompu, copie incomplète) lève MediaImportError : elle serait sinon
+ * annoncée prête, puis refusée par toutes les plateformes à l'heure de la publication.
  */
+import { MediaImportError } from "@/lib/media-import/errors";
+
 export type ByteReader = {
   size: number;
   read(offset: number, length: number): Promise<Uint8Array>;
@@ -14,6 +18,7 @@ export type VideoMeta = { durationSec: number | null; width: number | null; heig
 
 const MAX_MOOV_BYTES = 64 * 1024 * 1024;
 const MAX_TOP_LEVEL_BOXES = 256;
+const INCOMPLETE_MESSAGE = "Vidéo incomplète ou illisible : réexportez-la, vérifiez qu'elle se lit jusqu'au bout, puis renvoyez-la.";
 
 function u32(b: Uint8Array, o: number): number {
   return ((b[o] << 24) >>> 0) + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3];
@@ -58,30 +63,35 @@ function find(b: Uint8Array, parent: Box, name: string): Box | undefined {
   return childBoxes(b, parent.payload, parent.end).find((c) => c.type === name);
 }
 
-/** Localise `moov` parmi les boîtes de premier niveau du fichier, par lectures d'en-têtes de 16 octets. */
-async function locateMoov(reader: ByteReader): Promise<{ offset: number; size: number } | null> {
+/**
+ * Localise `moov` parmi les boîtes de premier niveau du fichier, par lectures d'en-têtes de 16 octets.
+ * On va jusqu'à avoir vu `moov` ET les images (`mdat`) : avec `moov` au début, un fichier coupé garde
+ * des en-têtes intacts, seule la taille annoncée de `mdat` (plus grande que le fichier) le trahit.
+ */
+async function locateMoov(reader: ByteReader): Promise<{ offset: number; size: number }> {
+  let moov: { offset: number; size: number } | null = null;
+  let hasMdat = false;
   let offset = 0;
-  for (let i = 0; i < MAX_TOP_LEVEL_BOXES && offset + 8 <= reader.size; i++) {
+  for (let i = 0; i < MAX_TOP_LEVEL_BOXES && offset + 8 <= reader.size && !(moov && hasMdat); i++) {
     const h = await reader.read(offset, Math.min(16, reader.size - offset));
-    if (h.length < 8) return null;
     let size = u32(h, 0);
-    if (size === 1) {
-      if (h.length < 16) return null;
-      size = u64(h, 8);
-    } else if (size === 0) {
-      size = reader.size - offset;
-    }
-    if (size < 8) return null;
-    if (type(h, 4) === "moov") return { offset, size };
+    if (size === 1) size = h.length < 16 ? 0 : u64(h, 8);
+    else if (size === 0) size = reader.size - offset;
+    if (size < 8) break;
+    const name = type(h, 4);
+    if ((name === "moov" || name === "mdat") && offset + size > reader.size) throw new MediaImportError(INCOMPLETE_MESSAGE);
+    if (name === "moov") moov = { offset, size };
+    if (name === "mdat") hasMdat = true;
     offset += size;
   }
-  return null;
+  if (!moov) throw new MediaImportError(INCOMPLETE_MESSAGE);
+  return moov;
 }
 
 export async function parseVideoMeta(reader: ByteReader): Promise<VideoMeta> {
   const empty: VideoMeta = { durationSec: null, width: null, height: null };
   const loc = await locateMoov(reader);
-  if (!loc || loc.size > MAX_MOOV_BYTES) return empty;
+  if (loc.size > MAX_MOOV_BYTES) return empty;
   const b = await reader.read(loc.offset, loc.size);
   const moov: Box = { type: "moov", start: 0, payload: 8, end: b.length };
   if (u32(b, 0) === 1) moov.payload = 16;

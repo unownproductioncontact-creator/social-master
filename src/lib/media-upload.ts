@@ -5,6 +5,7 @@ import { buildStorageKey, createPresignedUploadUrl, deleteObject, getPublicMedia
 import { isAcceptedUploadType, MAX_UPLOAD_SIZE_BYTES } from "@/lib/media-validation";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { describeStoredMedia } from "@/lib/media-import/describe";
+import { HEIC_MESSAGE } from "@/lib/media-import/sniff";
 import { MediaImportError } from "@/lib/media-import/errors";
 import { isServableMediaType } from "@/lib/media-served-type";
 
@@ -47,8 +48,7 @@ export type UploadFailure = { ok: false; status: number; error: string; retryAft
 
 export async function startUploadForUser(
   userId: string,
-  rawInput: unknown,
-  options: { maxSizeBytes?: number } = {}
+  rawInput: unknown
 ): Promise<{ ok: true; mediaAssetId: string; uploadUrl: string } | UploadFailure> {
   const limit = checkRateLimit(`presign:${userId}`, PRESIGN_RATE_LIMIT);
   if (!limit.allowed) {
@@ -58,11 +58,9 @@ export async function startUploadForUser(
   if (!parsed.success) return { ok: false, status: 400, error: "Requête invalide." };
   const { fileName, mimeType, sizeBytes, width, height, durationSec } = parsed.data;
 
+  if (/^image\/(hei[cf]|avif)/.test(mimeType)) return { ok: false, status: 415, error: HEIC_MESSAGE };
   if (!isAcceptedUploadType(mimeType)) return { ok: false, status: 415, error: "Type de fichier non supporté." };
-  const maxSize = options.maxSizeBytes ?? MAX_UPLOAD_SIZE_BYTES;
-  if (sizeBytes > maxSize) {
-    return { ok: false, status: 413, error: `Fichier trop volumineux (max ${Math.round(maxSize / 1024 ** 3)} Go).` };
-  }
+  if (sizeBytes > MAX_UPLOAD_SIZE_BYTES) return { ok: false, status: 413, error: "Fichier trop volumineux (2 Go maximum)." };
   if ((await getUserStorageUsageBytes(userId)) + sizeBytes > USER_STORAGE_CAP_BYTES) {
     return {
       ok: false,
@@ -99,8 +97,8 @@ export type CompletedMedia = {
 
 /**
  * Le client déclare avoir terminé son PUT : on vérifie que l'objet existe vraiment sur R2 avant de
- * passer READY, et on recale la taille. `describe` (envoi depuis le Mac) : le serveur détermine aussi
- * le type réel et les métadonnées (le navigateur, lui, les fournit au presign).
+ * passer READY, on recale la taille et on contrôle le contenu réel (type, vidéo entière). `describe`
+ * (envoi depuis le Mac) : le serveur mesure aussi les images (le navigateur, lui, l'a fait au presign).
  */
 export async function completeUploadForUser(
   userId: string,
@@ -130,7 +128,7 @@ export async function completeUploadForUser(
     const refusal = !isServableMediaType(head.contentType)
       ? { status: 415, error: "Type de fichier non supporté." }
       : sizeBytes > MAX_UPLOAD_SIZE_BYTES
-        ? { status: 413, error: "Fichier trop volumineux." }
+        ? { status: 413, error: "Fichier trop volumineux (2 Go maximum)." }
         : null;
     if (refusal) {
       await deleteObject(asset.storageKey).catch(() => {});
@@ -140,14 +138,18 @@ export async function completeUploadForUser(
   }
 
   let described: { mime: string; width: number | null; height: number | null; durationSec: number | null } | null = null;
-  if (options.describe && head.outcome === "found") {
+  if (head.outcome === "found") {
     try {
-      described = await describeStoredMedia(asset.storageKey, sizeBytes);
+      described = await describeStoredMedia(asset.storageKey, sizeBytes, { readImage: options.describe });
     } catch (err) {
-      if (!(err instanceof MediaImportError)) throw err;
-      await deleteObject(asset.storageKey).catch(() => {});
-      await db.mediaAsset.update({ where: { id: mediaAssetId }, data: { status: "FAILED", importError: err.message } });
-      return { ok: false, status: 415, error: err.message };
+      if (err instanceof MediaImportError) {
+        await deleteObject(asset.storageKey).catch(() => {});
+        await db.mediaAsset.update({ where: { id: mediaAssetId }, data: { status: "FAILED", importError: err.message } });
+        return { ok: false, status: 415, error: err.message };
+      }
+      // Stockage illisible un instant : l'outil du Mac réessaie, le navigateur a déjà donné les métadonnées.
+      if (options.describe) throw err;
+      console.error("[media/complete] contrôle du contenu impossible, on accepte quand même", { mediaAssetId, error: err });
     }
   }
 

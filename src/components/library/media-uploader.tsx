@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Progress, ProgressTrack, ProgressIndicator } from "@/components/ui/progress";
 import { UploadCloud, X, RotateCcw, Loader2, CircleCheck, CircleAlert } from "lucide-react";
 import { isAcceptedUploadType, MAX_UPLOAD_SIZE_BYTES } from "@/lib/media-validation";
+import { HEIC_MESSAGE } from "@/lib/media-import/sniff";
 import { UploadQueue, type UploadItem } from "@/lib/upload-queue";
 
 type ImageMeta = { width: number; height: number; durationSec?: undefined };
@@ -187,7 +188,8 @@ async function uploadExecutor(
 
   const completeRes = await fetch(`/api/media/${mediaAssetId}/complete`, { method: "POST", signal });
   if (!completeRes.ok) {
-    throw new Error("Échec de la finalisation de l'upload.");
+    const body = await completeRes.json().catch(() => ({}));
+    throw new Error(body.error || "Échec de la finalisation de l'upload.");
   }
   const { publicUrl } = await completeRes.json();
 
@@ -241,7 +243,7 @@ function UploadRow({
             </ProgressTrack>
           </Progress>
         ) : item.state === "error" ? (
-          <p className="mt-0.5 truncate text-[11.5px] text-destructive">{item.error ?? "Échec de l'envoi."}</p>
+          <p className="mt-0.5 text-[11.5px] text-destructive">{item.error ?? "Échec de l'envoi."}</p>
         ) : item.state === "cancelled" ? (
           <p className="mt-0.5 text-[11.5px] text-muted-foreground">Annulé.</p>
         ) : (
@@ -338,12 +340,16 @@ export function MediaUploader({ onUploaded }: { onUploaded?: (media: UploadedMed
     const files = Array.from(fileList);
 
     for (const file of files) {
+      if (/\.(heic|heif|avif)$/i.test(file.name) || /^image\/(hei[cf]|avif)/.test(file.type)) {
+        toast.error(`${file.name} : ${HEIC_MESSAGE}`);
+        continue;
+      }
       if (!isAcceptedUploadType(file.type)) {
         toast.error(`${file.name} : type de fichier non supporté.`);
         continue;
       }
       if (file.size > MAX_UPLOAD_SIZE_BYTES) {
-        toast.error(`${file.name} : fichier trop volumineux (max 4 Go).`);
+        toast.error(`${file.name} : fichier trop volumineux (2 Go maximum).`);
         continue;
       }
 
@@ -379,7 +385,7 @@ export function MediaUploader({ onUploaded }: { onUploaded?: (media: UploadedMed
         )}
         <div>
           <p className="text-[13.5px] font-semibold">Glissez-déposez vos images ou vidéos</p>
-          <p className="mt-0.5 text-[12.5px] text-muted-foreground">JPEG, PNG, WebP, MP4, MOV, WebM — 4 Go max</p>
+          <p className="mt-0.5 text-[12.5px] text-muted-foreground">JPEG, PNG, WebP, MP4, MOV, WebM — 2 Go max</p>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={() => inputRef.current?.click()}>
           Parcourir

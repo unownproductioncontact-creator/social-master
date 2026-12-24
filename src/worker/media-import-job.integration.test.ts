@@ -133,6 +133,34 @@ describe("runMediaImport", () => {
     expect(stored.size).toBe(before);
   });
 
+  it("photo HEIC d'iPhone → FAILED avec la marche à suivre, rien de stocké (jamais enregistrée comme une vidéo)", async () => {
+    const heic = new TextEncoder().encode(`\u0000\u0000\u0000\u0018ftypheic${"\u0000".repeat(80)}`);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(heic, { status: 200 })));
+    const before = stored.size;
+    const id = await importAsset(DRIVE_LINK);
+
+    await runMediaImport(id, false);
+
+    const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id } });
+    expect(asset.status).toBe("FAILED");
+    expect(asset.importError).toMatch(/HEIC.*JPEG/);
+    expect(stored.size).toBe(before);
+  });
+
+  it("vidéo coupée → FAILED avec explication, l'objet est supprimé", async () => {
+    const cut = fixture.slice(0, Math.floor(fixture.length * 0.4));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(cut, { status: 200 })));
+    const before = stored.size;
+    const id = await importAsset(DRIVE_LINK);
+
+    await runMediaImport(id, false);
+
+    const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id } });
+    expect(asset.status).toBe("FAILED");
+    expect(asset.importError).toMatch(/incomplète/);
+    expect(stored.size).toBe(before);
+  });
+
   it("hôte résolu vers une adresse privée → refusé sans aucun téléchargement (anti-SSRF)", async () => {
     dnsAddress = "169.254.169.254";
     const fetchMock = vi.fn();

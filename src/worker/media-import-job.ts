@@ -12,6 +12,7 @@ import {
   finalFileName,
   looksLikeHtml,
   sniffMediaType,
+  unsupportedFormatMessage,
   type ImportedMime,
 } from "@/lib/media-import/sniff";
 import { describeStoredMedia } from "@/lib/media-import/describe";
@@ -127,7 +128,7 @@ async function openSource(downloadUrl: string): Promise<OpenedSource> {
   const mime = sniffMediaType(head);
   if (!mime) {
     await reader.cancel();
-    throw new MediaImportError("Format non supporté : MP4, MOV, WebM, JPEG, PNG ou WebP uniquement.");
+    throw new MediaImportError(unsupportedFormatMessage(head));
   }
   const encoding = res.headers.get("content-encoding")?.toLowerCase();
   return {

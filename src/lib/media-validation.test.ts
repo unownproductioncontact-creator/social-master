@@ -7,6 +7,7 @@ import {
   checkInstagramCarouselCompatibility,
   checkTikTokPhotoCompatibility,
   isAcceptedUploadType,
+  MAX_UPLOAD_SIZE_BYTES,
 } from "@/lib/media-validation";
 
 describe("checkInstagramReelCompatibility", () => {
@@ -154,6 +155,18 @@ describe("checkTikTokPhotoCompatibility", () => {
   it("accepte entre 1 et 35 médias", () => {
     expect(checkTikTokPhotoCompatibility(1)).toHaveLength(0);
     expect(checkTikTokPhotoCompatibility(35)).toHaveLength(0);
+  });
+});
+
+describe("taille maximale d'un envoi", () => {
+  it("tient dans la colonne Int de la base (2 147 483 647)", () => {
+    expect(MAX_UPLOAD_SIZE_BYTES).toBeLessThanOrEqual(2 ** 31 - 1);
+  });
+
+  it("n'abaisse pas la limite propre à TikTok (4 Go)", () => {
+    const tooBig = (sizeBytes: number) => checkTikTokVideoCompatibility({ mimeType: "video/mp4", sizeBytes }).some((i) => i.level === "error");
+    expect(tooBig(3 * 1024 ** 3)).toBe(false);
+    expect(tooBig(4 * 1024 ** 3 + 1)).toBe(true);
   });
 });
 
