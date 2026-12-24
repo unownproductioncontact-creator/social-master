@@ -32,6 +32,19 @@ export const POLLING_INTERVAL_SECONDS = {
   [ORPHAN_SWEEP_QUEUE]: 300,
 } as const;
 
+/**
+ * File de publication. `expireInSeconds` dépasse la durée maximale réelle d'un envoi (carrousel de vidéos :
+ * ~18 min avec tous les délais au maximum) : en deçà, pg-boss relancerait un envoi encore en cours.
+ * `heartbeatSeconds` : pg-boss sait en 2 min qu'un job a perdu son process, au lieu d'attendre 20 min.
+ */
+export const PUBLISH_QUEUE_OPTIONS = {
+  retryLimit: 3,
+  retryBackoff: true,
+  retryDelay: 60,
+  expireInSeconds: 1200,
+  heartbeatSeconds: 120,
+} as const;
+
 // Une seule instance dans tout le process (web + worker in-process, voir instrumentation.ts).
 declare global {
   // eslint-disable-next-line no-var

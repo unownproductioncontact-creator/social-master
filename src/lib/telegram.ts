@@ -1,7 +1,7 @@
 import "server-only";
 
 /** Notifie via le bot Telegram configuré. N'échoue jamais bruyamment : une notification ratée ne doit pas casser un job. */
-export async function notifyTelegram(message: string): Promise<void> {
+export async function notifyTelegram(message: string, _options?: { userId?: string }): Promise<void> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
   if (!token || !chatId) return;

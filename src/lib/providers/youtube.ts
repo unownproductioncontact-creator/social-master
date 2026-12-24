@@ -2,6 +2,7 @@ import "server-only";
 import { getObjectStream, mediaWorkerPushConfig } from "@/lib/storage";
 import { appUrl } from "@/lib/app-url";
 import { YOUTUBE_TITLE_MAX_LENGTH } from "@/lib/content-type";
+import { isClearRefusal, UnverifiedPublishError } from "@/lib/errors";
 import type { YouTubePrivacyStatus } from "@/lib/youtube-options";
 import { readThumbnailUrls, type ThumbnailUrls } from "@/lib/youtube-thumbnail";
 import { readVideoDetails, type YouTubeVideoDetails } from "@/lib/youtube-video-edit";
@@ -116,6 +117,7 @@ export async function refreshYouTubeAccessToken(refreshToken: string): Promise<G
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body,
+    signal: AbortSignal.timeout(20_000),
   });
 
   if (!res.ok) {
@@ -178,6 +180,17 @@ export type PublishYouTubeShortParams = {
   privacyStatus?: YouTubePrivacyStatus; // défaut public ; non répertorié/privé pour un essai (§37)
   /** Programmation native (§38) : vidéo privée que YouTube rend publique à cette date. */
   publishAt?: Date;
+  /** Reprise sans doublon d'un envoi interrompu (voir lib/publish-trace.ts). */
+  session?: YouTubeUploadSession;
+};
+
+export type YouTubeUploadSession = {
+  /** Adresse de session notée par une tentative précédente. */
+  existing: string | null;
+  /** Note la session AVANT d'envoyer le premier octet. */
+  save: (sessionUrl: string) => Promise<void>;
+  /** Appelé juste avant d'ouvrir une session ou d'envoyer des octets ; peut lever (heure trop dépassée). */
+  beforeSend: () => void;
 };
 
 /**
@@ -213,6 +226,7 @@ async function initResumableUpload(params: PublishYouTubeShortParams): Promise<s
         selfDeclaredMadeForKids: false,
       },
     }),
+    signal: AbortSignal.timeout(60_000),
   });
 
   if (!res.ok) {
@@ -228,41 +242,58 @@ async function initResumableUpload(params: PublishYouTubeShortParams): Promise<s
 
 type VideoResource = { id: string };
 
+/** Où en est une session d'envoi : vidéo créée, octets déjà reçus, ou session morte. */
+type SessionState = { state: "done"; id: string } | { state: "partial"; received: number } | { state: "dead" };
+
 /**
- * Étape 2/2 — PUT du binaire vidéo streamé depuis R2 vers l'URL de session, en UNE seule requête.
+ * Interroge une session d'envoi : PUT vide avec `Content-Range: bytes * /taille` (doc « Resumable
+ * uploads »). 200/201 = la vidéo est déjà là ; 308 = incomplète, l'en-tête Range dit ce qui est reçu ;
+ * 404/410 = session morte, qui ne créera plus rien. Toute autre réponse lève : on ne sait pas.
+ */
+async function queryUploadSession(sessionUrl: string, sizeBytes: number): Promise<SessionState> {
+  const res = await fetch(sessionUrl, {
+    method: "PUT",
+    headers: { "Content-Range": `bytes */${sizeBytes}` },
+    redirect: "manual", // 308 n'est pas ici une redirection
+    signal: AbortSignal.timeout(20_000),
+  });
+  const text = await res.text().catch(() => "");
+  if (res.status === 404 || res.status === 410) return { state: "dead" };
+  if (res.status === 308) {
+    const last = /-(\d+)$/.exec(res.headers.get("range") ?? "")?.[1];
+    return { state: "partial", received: last ? Number(last) + 1 : 0 };
+  }
+  return { state: "done", id: parseVideoResource(res.status, text).id };
+}
+
+/**
+ * Étape 2/2 — PUT du binaire vidéo streamé depuis R2 vers l'URL de session, en UNE seule requête, à partir
+ * de l'octet `from` (0, sauf reprise d'un envoi interrompu).
  *
  * Jamais bufferisé en RAM (contrainte 512 Mo Render) : le flux R2 est branché directement sur le corps
- * de la requête (`duplex: "half"` + `transformToWebStream()`), même mécanisme que l'upload TikTok. On
- * envoie tout le fichier d'un coup avec un `Content-Range` couvrant l'intégralité + `Content-Length` —
- * un upload resumable mono-requête. V1 : PAS de découpage multi-chunks (donc pas de reprise 308 Resume
- * Incomplete à gérer) ni de polling de `processingDetails` : la réponse finale porte déjà l'id de la
- * vidéo, ce qui suffit pour construire l'URL du Short (CLAUDE.md §25).
+ * de la requête (`duplex: "half"` + `transformToWebStream()`), même mécanisme que l'upload TikTok. Pas de
+ * polling de `processingDetails` : la réponse finale porte déjà l'id de la vidéo, ce qui suffit pour
+ * construire l'URL du Short (CLAUDE.md §25).
  */
-async function uploadVideoBinary(sessionUrl: string, params: PublishYouTubeShortParams): Promise<VideoResource> {
-  const object = await getObjectStream(params.storageKey);
+async function uploadVideoBinary(sessionUrl: string, params: PublishYouTubeShortParams, from: number): Promise<VideoResource> {
+  const size = params.videoSizeBytes;
+  const object = await (from > 0 ? getObjectStream(params.storageKey, `bytes=${from}-`) : getObjectStream(params.storageKey));
   if (!object.Body) throw new Error("Lecture du fichier R2 impossible pour l'upload YouTube.");
 
   const res = await fetch(sessionUrl, {
     method: "PUT",
     headers: {
       "Content-Type": params.contentType || UPLOAD_CONTENT_TYPE_FALLBACK,
-      "Content-Length": String(params.videoSizeBytes),
-      "Content-Range": `bytes 0-${params.videoSizeBytes - 1}/${params.videoSizeBytes}`,
+      "Content-Length": String(size - from),
+      "Content-Range": `bytes ${from}-${size - 1}/${size}`,
     },
+    redirect: "manual",
+    signal: AbortSignal.timeout(480_000),
     // @ts-expect-error -- duplex requis par Node/undici pour un body en streaming, absent des types DOM actuels
     duplex: "half",
     body: object.Body.transformToWebStream(),
   });
-
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`Envoi de la vidéo YouTube échoué (${res.status}): ${text}`);
-  }
-  const json = await res.json();
-  if (!json.id) {
-    throw new Error(`Réponse YouTube d'upload sans id de vidéo : ${JSON.stringify(json)}`);
-  }
-  return { id: String(json.id) };
+  return parseVideoResource(res.status, await res.text());
 }
 
 function parseVideoResource(status: number, text: string): VideoResource {
@@ -288,8 +319,10 @@ function parseVideoResource(status: number, text: string): VideoResource {
 async function uploadVideoViaWorker(
   sessionUrl: string,
   params: PublishYouTubeShortParams,
-  worker: { url: string; secret: string }
+  worker: { url: string; secret: string },
+  from: number
 ): Promise<VideoResource> {
+  const size = params.videoSizeBytes;
   const res = await fetch(`${worker.url}/push`, {
     method: "POST",
     headers: { Authorization: `Bearer ${worker.secret}`, "Content-Type": "application/json" },
@@ -299,16 +332,19 @@ async function uploadVideoViaWorker(
       method: "PUT",
       headers: {
         "Content-Type": params.contentType || UPLOAD_CONTENT_TYPE_FALLBACK,
-        "Content-Range": `bytes 0-${params.videoSizeBytes - 1}/${params.videoSizeBytes}`,
+        "Content-Range": `bytes ${from}-${size - 1}/${size}`,
       },
+      ...(from > 0 ? { range: { offset: from, length: size - from } } : {}),
     }),
+    // Le Worker ne répond qu'à la fin de l'envoi : au-delà, on interroge la session au lieu d'attendre.
+    signal: AbortSignal.timeout(290_000),
   });
   if (!res.ok) {
     throw new Error(`Worker Cloudflare : envoi YouTube impossible (${res.status}): ${await res.text()}`);
   }
   const result = (await res.json()) as { status: number; body: string; bytes: number };
-  if (result.bytes !== params.videoSizeBytes) {
-    throw new Error(`Taille de la vidéo incohérente (${result.bytes} octets lus dans R2, ${params.videoSizeBytes} attendus).`);
+  if (result.bytes !== size - from) {
+    throw new Error(`Taille de la vidéo incohérente (${result.bytes} octets lus dans R2, ${size - from} attendus).`);
   }
   return parseVideoResource(result.status, result.body);
 }
@@ -316,19 +352,50 @@ async function uploadVideoViaWorker(
 /**
  * Orchestre la publication complète : init resumable → upload streamé → id de la vidéo. Retourne l'id
  * et l'URL publique du Short. Le refresh du token (access ~1h) est fait PAR L'APPELANT juste avant.
+ *
+ * Jamais deux vidéos pour une cible : si une tentative précédente a noté sa session, on l'interroge et on
+ * continue DANS cette session tant qu'elle vit (l'ancien envoi peut encore y arriver) ; une nouvelle n'est
+ * ouverte que si elle est morte.
  */
 export async function publishYouTubeShort(
   params: PublishYouTubeShortParams
 ): Promise<{ platformPostId: string; platformPostUrl: string }> {
-  const sessionUrl = await initResumableUpload(params);
+  const published = (id: string) => ({ platformPostId: id, platformPostUrl: `https://www.youtube.com/shorts/${id}` });
+  const size = params.videoSizeBytes;
+
+  const resumed = Boolean(params.session?.existing);
+  let sessionUrl = params.session?.existing ?? null;
+  let from = 0;
+  if (sessionUrl) {
+    const known = await queryUploadSession(sessionUrl, size).catch((err) => {
+      throw new UnverifiedPublishError(`session d'envoi YouTube illisible (${err instanceof Error ? err.message : String(err)})`, true);
+    });
+    if (known.state === "done") return published(known.id);
+    if (known.state === "dead") sessionUrl = null;
+    else if (known.received >= size) throw new UnverifiedPublishError("YouTube finit d'enregistrer la vidéo reçue", true);
+    else from = known.received;
+  }
+
+  params.session?.beforeSend();
+  if (!sessionUrl) {
+    sessionUrl = await initResumableUpload(params);
+    await params.session?.save(sessionUrl);
+  }
   const worker = mediaWorkerPushConfig();
-  const { id } = worker
-    ? await uploadVideoViaWorker(sessionUrl, params, worker)
-    : await uploadVideoBinary(sessionUrl, params);
-  return {
-    platformPostId: id,
-    platformPostUrl: `https://www.youtube.com/shorts/${id}`,
-  };
+  try {
+    const { id } = worker
+      ? await uploadVideoViaWorker(sessionUrl, params, worker, from)
+      : await uploadVideoBinary(sessionUrl, params, from);
+    return published(id);
+  } catch (err) {
+    // Un refus net clôt un envoi neuf ; à la reprise, il peut venir de l'ancien envoi qui se termine encore.
+    if (isClearRefusal(err) && !resumed) throw err;
+    // Réponse perdue : la vidéo est peut-être arrivée. On demande à la session avant de conclure.
+    const now = await queryUploadSession(sessionUrl, size).catch(() => null);
+    if (now?.state === "done") return published(now.id);
+    if (now?.state === "dead" || (now?.state === "partial" && now.received < size)) throw err;
+    throw new UnverifiedPublishError(err instanceof Error ? err.message : String(err), true);
+  }
 }
 
 // ---------------------------------------------------------------------------

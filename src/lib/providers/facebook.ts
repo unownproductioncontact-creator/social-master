@@ -314,8 +314,15 @@ export async function publishFacebookPhoto(
 /**
  * Plusieurs photos dans une même publication : chaque photo envoyée NON publiée (invisible), puis une
  * seule publication qui les rassemble (`attached_media`) → identifiant de la publication.
+ * `beforePublish` est attendu juste avant cette publication, la seule étape visible.
  */
-export async function publishFacebookPhotos(pageId: string, pageToken: string, imageUrls: string[], caption: string): Promise<string> {
+export async function publishFacebookPhotos(
+  pageId: string,
+  pageToken: string,
+  imageUrls: string[],
+  caption: string,
+  beforePublish?: () => Promise<void>
+): Promise<string> {
   const photoIds: string[] = [];
   for (const url of imageUrls) {
     const json = await graphPost<{ id?: unknown }>(`${pageId}/photos`, { url, published: "false", access_token: pageToken });
@@ -326,6 +333,7 @@ export async function publishFacebookPhotos(pageId: string, pageToken: string, i
   photoIds.forEach((id, i) => {
     params[`attached_media[${i}]`] = JSON.stringify({ media_fbid: id });
   });
+  await beforePublish?.();
   const post = await graphPost<{ id?: unknown }>(`${pageId}/feed`, params);
   if (post.id == null) throw new Error(`Facebook ${pageId}/feed a échoué (200): réponse sans id ${JSON.stringify(post)}`);
   return String(post.id);

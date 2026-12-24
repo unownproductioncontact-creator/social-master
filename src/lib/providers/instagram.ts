@@ -119,7 +119,7 @@ export async function refreshLongLivedToken(longLivedToken: string): Promise<Lon
   url.searchParams.set("grant_type", "ig_refresh_token");
   url.searchParams.set("access_token", longLivedToken);
 
-  const res = await fetch(url.toString());
+  const res = await fetch(url.toString(), { signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`Refresh token Instagram échoué (${res.status}): ${text}`);
@@ -184,27 +184,27 @@ function collaboratorsParam(collaborators?: string[]): Record<string, string> {
   return collaborators && collaborators.length > 0 ? { collaborators: JSON.stringify(collaborators) } : {};
 }
 
+/** Délai maximal d'un appel : sans lui, une connexion muette bloquerait la file de publication. */
+const CALL_TIMEOUT_MS = 30_000;
+
 async function graphFetch(
   path: string,
   accessToken: string,
   params: Record<string, string>,
   method: "GET" | "POST" = "GET",
-  timeoutMs?: number
+  timeoutMs = CALL_TIMEOUT_MS
 ) {
   const url = new URL(`${GRAPH_BASE}${path}`);
-  // Timeout optionnel : quand fourni, on avorte le fetch au bout de `timeoutMs` (AbortSignal.timeout
-  // rejette en TimeoutError → le job/appelant gère). Sans timeout, on garde le comportement historique
-  // (aucun signal) pour tous les autres appels du provider.
-  const signal = timeoutMs != null ? AbortSignal.timeout(timeoutMs) : undefined;
+  const signal = AbortSignal.timeout(timeoutMs);
   if (method === "GET") {
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
     url.searchParams.set("access_token", accessToken);
-    const res = await fetch(url.toString(), signal ? { signal } : undefined);
+    const res = await fetch(url.toString(), { signal });
     if (!res.ok) throw new Error(`Graph API Instagram échouée (${res.status}): ${await res.text()}`);
     return res.json();
   }
   const body = new URLSearchParams({ ...params, access_token: accessToken });
-  const res = await fetch(url.toString(), signal ? { method: "POST", body, signal } : { method: "POST", body });
+  const res = await fetch(url.toString(), { method: "POST", body, signal });
   if (!res.ok) throw new Error(`Graph API Instagram échouée (${res.status}): ${await res.text()}`);
   return res.json();
 }
@@ -286,8 +286,9 @@ export async function getContainerStatus(containerId: string, accessToken: strin
 
 /** Publie un container déjà FINISHED (étape 3/3). Retourne l'ID du média publié. */
 export async function publishContainer(igUserId: string, containerId: string, accessToken: string): Promise<string> {
-  const json = await graphFetch(`/${igUserId}/media_publish`, accessToken, { creation_id: containerId }, "POST");
-  return json.id as string;
+  const json = await graphFetch(`/${igUserId}/media_publish`, accessToken, { creation_id: containerId }, "POST", 60_000);
+  if (json.id == null) throw new Error(`Instagram media_publish : réponse sans identifiant ${JSON.stringify(json)}`);
+  return String(json.id);
 }
 
 export async function fetchMediaPermalink(mediaId: string, accessToken: string): Promise<string | null> {
@@ -356,16 +357,17 @@ async function waitForContainerReady(
 }
 
 /**
- * Orchestre le flow complet pour un média unique (Reel, image, ou Story) : container → poll → publish → permalink.
+ * Prépare un média unique (Reel, image ou Story) : container → poll jusqu'à « prêt ». Rien n'est en ligne
+ * tant que `publishContainer` n'est pas appelé (voir lib/instagram-publish.ts).
  * Avec une image de couverture (§37) : si Instagram refuse la création du conteneur (4xx), on le recrée
  * SANS elle — la couverture ne doit jamais empêcher la publication. `coverIgnored` porte alors l'erreur.
  * Sans risque de doublon : seul `media_publish` publie, un conteneur abandonné expire seul en 24 h.
  */
-export async function publishInstagramMedia(
+export async function prepareInstagramMedia(
   params: CreateContainerParams,
   pollIntervalMs = 30000,
   maxWaitMs = 5 * 60 * 1000
-): Promise<{ platformPostId: string; platformPostUrl: string | null; coverIgnored?: string }> {
+): Promise<{ containerId: string; coverIgnored?: string }> {
   let containerId: string;
   let coverIgnored: string | undefined;
   try {
@@ -377,46 +379,40 @@ export async function publishInstagramMedia(
     containerId = await createMediaContainer({ ...params, coverUrl: undefined });
   }
   await waitForContainerReady(containerId, params.accessToken, pollIntervalMs, maxWaitMs);
-
-  const mediaId = await publishContainer(params.igUserId, containerId, params.accessToken);
-  const permalink = await fetchMediaPermalink(mediaId, params.accessToken);
-
-  return { platformPostId: mediaId, platformPostUrl: permalink, ...(coverIgnored ? { coverIgnored } : {}) };
+  return { containerId, ...(coverIgnored ? { coverIgnored } : {}) };
 }
 
 /**
- * Orchestre un carrousel (2 à 10 médias) : un container enfant par média (poll si vidéo) → container
- * parent référençant tous les enfants → poll → publish → permalink.
+ * Prépare un carrousel (2 à 10 médias) : un container enfant par média → container parent référençant tous
+ * les enfants → poll. `maxWaitMs` borne l'attente de TOUT le carrousel (enfants compris) : attendues une
+ * par une, dix vidéos dépassaient la durée maximale du job. Renvoie le conteneur parent, prêt à publier.
  */
-export async function publishInstagramCarousel(
+export async function prepareInstagramCarousel(
   igUserId: string,
   accessToken: string,
   caption: string,
   items: Array<{ mediaUrl: string; isVideo: boolean }>,
   pollIntervalMs = 30000,
-  maxWaitMs = 5 * 60 * 1000,
+  maxWaitMs = 10 * 60 * 1000,
   collaborators: string[] = []
-): Promise<{ platformPostId: string; platformPostUrl: string | null }> {
+): Promise<string> {
   if (items.length < 2 || items.length > 10) {
     throw new Error("Un carrousel Instagram doit contenir entre 2 et 10 médias (36000-series)");
   }
 
+  // Tous les enfants d'abord : Meta traite les vidéos en même temps, on n'attend que la plus lente.
   const childIds: string[] = [];
   for (const item of items) {
-    const childId = await createCarouselChildContainer(igUserId, accessToken, item.mediaUrl, item.isVideo);
-    if (item.isVideo) {
-      await waitForContainerReady(childId, accessToken, pollIntervalMs, maxWaitMs);
-    }
-    childIds.push(childId);
+    childIds.push(await createCarouselChildContainer(igUserId, accessToken, item.mediaUrl, item.isVideo));
+  }
+  const deadline = Date.now() + maxWaitMs;
+  for (const [i, item] of items.entries()) {
+    if (item.isVideo) await waitForContainerReady(childIds[i], accessToken, pollIntervalMs, deadline - Date.now());
   }
 
   const parentId = await createCarouselParentContainer(igUserId, accessToken, childIds, caption, collaborators);
-  await waitForContainerReady(parentId, accessToken, pollIntervalMs, maxWaitMs);
-
-  const mediaId = await publishContainer(igUserId, parentId, accessToken);
-  const permalink = await fetchMediaPermalink(mediaId, accessToken);
-
-  return { platformPostId: mediaId, platformPostUrl: permalink };
+  await waitForContainerReady(parentId, accessToken, pollIntervalMs, deadline - Date.now());
+  return parentId;
 }
 
 // ───────────────────────────── Statistiques (insights), CLAUDE.md §43 ─────────────────────────────

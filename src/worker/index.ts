@@ -3,6 +3,7 @@ import type { Job, JobWithMetadata } from "pg-boss";
 import {
   getBoss,
   PUBLISH_QUEUE,
+  PUBLISH_QUEUE_OPTIONS,
   RECONCILE_QUEUE,
   TOKEN_REFRESH_QUEUE,
   STORAGE_CHECK_QUEUE,
@@ -39,23 +40,22 @@ export async function startWorker(): Promise<void> {
   const boss = getBoss();
   await boss.start();
 
-  await boss.createQueue(PUBLISH_QUEUE, {
-    retryLimit: 3,
-    retryBackoff: true,
-    retryDelay: 60,
-    expireInSeconds: 600,
-  });
+  await boss.createQueue(PUBLISH_QUEUE, PUBLISH_QUEUE_OPTIONS);
+  // createQueue ne touche pas à une file déjà créée : ses réglages ne changeraient jamais en production.
+  await boss.updateQueue(PUBLISH_QUEUE, PUBLISH_QUEUE_OPTIONS);
   await boss.createQueue(RECONCILE_QUEUE, { retryLimit: 0 });
   await boss.schedule(RECONCILE_QUEUE, "*/5 * * * *", {}, { tz: "UTC" });
 
+  // Crons quotidiens en journée : le service peut dormir la nuit (§21) et pg-boss ne rattrape pas un
+  // passage manqué.
   await boss.createQueue(TOKEN_REFRESH_QUEUE, { retryLimit: 1 });
-  await boss.schedule(TOKEN_REFRESH_QUEUE, "0 4 * * *", {}, { tz: "UTC" }); // tous les jours à 4h UTC
+  await boss.schedule(TOKEN_REFRESH_QUEUE, "0 8 * * *", {}, { tz: "UTC" }); // tous les jours à 8h UTC
 
   await boss.createQueue(STORAGE_CHECK_QUEUE, { retryLimit: 1 });
-  await boss.schedule(STORAGE_CHECK_QUEUE, "0 5 * * *", {}, { tz: "UTC" }); // tous les jours à 5h UTC
+  await boss.schedule(STORAGE_CHECK_QUEUE, "0 9 * * *", {}, { tz: "UTC" }); // tous les jours à 9h UTC
 
   await boss.createQueue(MEDIA_CLEANUP_QUEUE, { retryLimit: 1 });
-  await boss.schedule(MEDIA_CLEANUP_QUEUE, "0 6 * * *", {}, { tz: "UTC" }); // tous les jours à 6h UTC
+  await boss.schedule(MEDIA_CLEANUP_QUEUE, "0 10 * * *", {}, { tz: "UTC" }); // tous les jours à 10h UTC
 
   // Balayage mensuel des objets R2 orphelins (CLAUDE.md §36) : le 1er de chaque mois à 7h UTC.
   await boss.createQueue(ORPHAN_SWEEP_QUEUE, { retryLimit: 1 });
@@ -145,6 +145,9 @@ export async function startWorker(): Promise<void> {
       await runInstagramStats(job.data ?? {}, new Date(), requestInstagramStats);
     }
   );
+
+  // Aussi à chaque démarrage : même un service réveillé quelques minutes par jour renouvelle ses jetons.
+  void runTokenRefresh().catch((err) => console.error("[token-refresh] échec au démarrage", err));
 
   console.log(
     "[worker] pg-boss démarré (queues: publish, reconcile, token-refresh, storage-check, media-cleanup, orphan-sweep, media-import, youtube-thumbnail, youtube-publication, instagram-stats)"

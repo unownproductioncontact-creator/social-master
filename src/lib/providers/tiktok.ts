@@ -20,6 +20,10 @@ const CONTENT_INIT_URL = "https://open.tiktokapis.com/v2/post/publish/content/in
 // Quand l'app sera auditée pour le Direct Post, réajouter "video.publish" ici.
 export const TIKTOK_SCOPES = ["user.info.basic", "video.upload"];
 
+/** Délais maximaux : sans eux, une connexion muette bloquerait la file de publication. */
+const CALL_TIMEOUT_MS = 30_000;
+const CHUNK_TIMEOUT_MS = 240_000;
+
 function getRedirectUri(): string {
   return `${appUrl()}/api/oauth/tiktok/callback`;
 }
@@ -95,6 +99,7 @@ export async function refreshTikTokToken(refreshToken: string): Promise<TikTokTo
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body,
+    signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -219,6 +224,7 @@ async function initInboxVideoUpload(
         total_chunk_count: totalChunkCount,
       },
     }),
+    signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
   });
   if (!res.ok) {
     const text = await res.text();
@@ -265,6 +271,7 @@ async function uploadVideoToTikTok(
         "Content-Length": String(length),
         "Content-Range": `bytes ${range.start}-${range.end}/${totalSize}`,
       },
+      signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS),
       // @ts-expect-error -- duplex requis par Node/undici pour un body en streaming, absent des types DOM actuels
       duplex: "half",
       body: object.Body.transformToWebStream(),
@@ -312,7 +319,7 @@ export async function fetchTikTokPublishStatus(
       "Content-Type": "application/json; charset=UTF-8",
     },
     body: JSON.stringify({ publish_id: publishId }),
-    signal,
+    signal: signal ?? AbortSignal.timeout(CALL_TIMEOUT_MS),
   });
   if (!res.ok) {
     const text = await res.text();
@@ -375,6 +382,7 @@ export async function startTikTokDraftVideoFromUrl(accessToken: string, videoUrl
       "Content-Type": "application/json; charset=UTF-8",
     },
     body: JSON.stringify({ source_info: { source: "PULL_FROM_URL", video_url: videoUrl } }),
+    signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
   });
   if (!res.ok) {
     const text = await res.text();
@@ -450,6 +458,7 @@ async function initPhotoPost(
         photo_cover_index: coverIndex,
       },
     }),
+    signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
   });
   if (!res.ok) {
     const text = await res.text();

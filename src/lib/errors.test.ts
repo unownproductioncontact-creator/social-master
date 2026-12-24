@@ -9,6 +9,7 @@ import {
   classifyFacebookError,
   FacebookPublishFailedError,
   FacebookStillProcessingError,
+  isClearRefusal,
 } from "@/lib/errors";
 
 describe("classifyInstagramError", () => {
@@ -78,6 +79,26 @@ describe("classifyInstagramError", () => {
     const r = classifyInstagramError(igError(-1, undefined, "A190x458Z"));
     expect(r.code).toBe("ig_unknown");
     expect(r.errorClass).toBe("transient");
+  });
+
+  it("2207008 (temporaire) → nouvel essai, pas un refus du média", () => {
+    const err = new Error('Graph API Instagram échouée (400): {"error":{"code":24,"error_subcode":2207008}}');
+    expect(classifyInstagramError(err).errorClass).toBe("transient");
+  });
+
+  it("média refusé (36001-36004, 352, 9004) → jamais retenté", () => {
+    for (const code of [36001, 36002, 36003, 36004, 352, 9004]) {
+      const r = classifyInstagramError(new Error(`Graph API Instagram échouée (400): {"error":{"code":${code}}}`));
+      expect(r).toMatchObject({ errorClass: "content_rejected", code: "ig_media_invalid" });
+    }
+  });
+
+  it("droit manquant (10, 200-299) → reconnexion", () => {
+    for (const code of [10, 200, 299]) {
+      const r = classifyInstagramError(new Error(`Graph API Instagram échouée (403): {"error":{"code":${code}}}`));
+      expect(r).toMatchObject({ errorClass: "account_issue", code: "ig_permission" });
+      expect(needsReauth(r.code)).toBe(true);
+    }
   });
 
   it("marqueur interne container ERROR → content_rejected (pas de retry)", () => {
@@ -247,6 +268,23 @@ describe("classifyYouTubeError", () => {
     const r = classifyYouTubeError(new Error("something completely unexpected"));
     expect(r.errorClass).toBe("transient");
     expect(r.code).toBe("yt_unknown");
+  });
+});
+
+describe("isClearRefusal", () => {
+  it("refus 4xx ou connexion jamais établie : rien n'est parti ; tout le reste laisse un doute", () => {
+    expect(isClearRefusal(new Error('Facebook 1/photos a échoué (400): {"error":{}}'))).toBe(true);
+    expect(isClearRefusal(new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }))).toBe(true);
+    for (const err of [
+      new Error("Facebook 1/photos a échoué (500): {}"),
+      new Error("Facebook 1/photos a échoué (408): {}"),
+      // Un « (400) » dans le corps de la réponse n'est pas le code HTTP.
+      new Error('Facebook 1/photos a échoué (500): {"error":{"message":"upstream (400)"}}'),
+      new TypeError("fetch failed", { cause: { code: "ECONNRESET" } }),
+      new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+    ]) {
+      expect(isClearRefusal(err)).toBe(false);
+    }
   });
 });
 

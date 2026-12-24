@@ -3,7 +3,16 @@ import { db } from "@/lib/db";
 import { getBoss, dbFromPrismaTx, PUBLISH_QUEUE } from "@/worker/boss";
 import { notifyTelegram } from "@/lib/telegram";
 import { recomputePostStatus } from "@/lib/post-status";
-import { classifyTikTokError, TikTokPublishFailedError } from "@/lib/errors";
+import {
+  CHECK_BEFORE_RETRY,
+  checkBeforeRetryMessage,
+  classifyTikTokError,
+  isTooLate,
+  LATE_NOT_PUBLISHED,
+  LateNotPublishedError,
+  MAX_LATENESS_MS,
+  TikTokPublishFailedError,
+} from "@/lib/errors";
 import { fetchTikTokPublishStatus, type TikTokPublishStatus } from "@/lib/providers/tiktok";
 import { decideTikTokPendingDraft, tiktokReception } from "@/lib/tiktok-draft";
 import { freshTikTokAccessToken } from "@/lib/tiktok-token";
@@ -45,10 +54,12 @@ async function followUpTikTokDraft(postTargetId: string): Promise<boolean> {
   const job = await db.publishJob.findFirst({ where: { postTargetId: target.id }, orderBy: { createdAt: "desc" } });
 
   if (decision === "delivered") {
-    await db.postTarget.update({
-      where: { id: target.id },
+    // Écriture conditionnelle : le job a pu constater la livraison au même moment.
+    const updated = await db.postTarget.updateMany({
+      where: { id: target.id, status: "PROCESSING" },
       data: { status: "SENT_TO_INBOX", publishedAt: new Date(), errorCode: null, errorMessage: null },
     });
+    if (updated.count === 0) return true;
     if (job) await db.publishJob.update({ where: { id: job.id }, data: { state: "COMPLETED" } });
     const video =
       target.contentType === "TIKTOK_VIDEO"
@@ -83,7 +94,13 @@ async function followUpTikTokDraft(postTargetId: string): Promise<boolean> {
 }
 
 const STUCK_WAITING_MINUTES = 10;
-const STUCK_PROCESSING_MINUTES = 15;
+/** Brouillon TikTok non confirmé : simple lecture de son statut, sans risque. */
+const TIKTOK_FOLLOW_UP_MINUTES = 15;
+/**
+ * Au-delà de la durée maximale d'un job (PUBLISH_QUEUE_OPTIONS, 20 min) et de l'attente avant relance : en
+ * deçà, pg-boss peut encore reprendre l'envoi lui-même, sans risque de doublon (voir publish-trace.ts).
+ */
+const STUCK_PROCESSING_MINUTES = 30;
 /** Vidéo programmée chez YouTube toujours pas constatée publiée longtemps après l'heure (§38) : au-delà
  * de la fenêtre de vérification normale (~1 h), la réconciliation fait une dernière lecture. */
 const STUCK_PLATFORM_SCHEDULED_MINUTES = 75;
@@ -91,42 +108,71 @@ const STUCK_PLATFORM_SCHEDULED_MINUTES = 75;
 /**
  * Filet de sécurité (règle d'ingénierie n°3), exécuté toutes les 5 min via boss.schedule().
  *
- * 1. PublishJob en WAITING dont l'heure prévue est dépassée de 10+ min : jamais démarrés (pg-boss ne
- *    les a jamais pris en charge, ex. redémarrage pendant la fenêtre d'enfilement) → sans risque de
- *    double-publication puisqu'ils n'ont jamais été traités, on les ré-enfile.
- * 2. PostTarget bloqués en PROCESSING depuis 15+ min : le traitement a été interrompu en plein vol
- *    (crash worker). On NE réessaie JAMAIS automatiquement ici — risque de double-publication réelle
- *    si la plateforme avait déjà accepté le contenu — on marque en échec pour vérification manuelle.
+ * 1. Cibles jamais parties : plus de 3 h après l'heure prévue → échec expliqué (l'arriéré d'un long arrêt
+ *    ne sort pas d'un coup) ; sinon, PublishJob en WAITING dépassé de 10+ min (pg-boss ne l'a jamais pris
+ *    en charge, ex. redémarrage pendant la fenêtre d'enfilement) → ré-enfilé, sans risque de
+ *    double-publication puisqu'il n'a jamais été traité.
+ * 2. PostTarget bloqués en PROCESSING depuis 30+ min : le traitement a été interrompu en plein vol
+ *    et pg-boss a renoncé. On NE réessaie JAMAIS automatiquement ici — risque de double-publication réelle
+ *    si la plateforme avait déjà accepté le contenu — on marque en échec pour vérification manuelle, et on
+ *    annule le job pg-boss pour que rien ne parte pendant cette vérification.
  *    Exception : un brouillon TikTok dont le publish_id est connu (média déjà chez TikTok) n'est pas
  *    « interrompu » — on interroge TikTok sur ce publish_id (followUpTikTokDraft, CLAUDE.md §27).
  */
 export async function runReconciliation(): Promise<void> {
   const boss = getBoss();
-  const waitingCutoff = new Date(Date.now() - STUCK_WAITING_MINUTES * 60 * 1000);
-  const processingCutoff = new Date(Date.now() - STUCK_PROCESSING_MINUTES * 60 * 1000);
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60 * 1000);
+  /** Conclut une cible en échec, puis retire son job : une relance de pg-boss ne doit plus la toucher. */
+  const giveUp = async (target: { id: string; publishJobs: { idempotencyKey: string }[] }, code: string, message: string, raw: string) => {
+    const key = target.publishJobs[0]?.idempotencyKey;
+    if (await markFailure(target.id, key ?? "", true, code, message, raw)) {
+      if (key) await boss.cancel(PUBLISH_QUEUE, key).catch(() => {}); // sans effet si le job est déjà terminé
+    }
+  };
+  const latestJob = { publishJobs: { orderBy: { createdAt: "desc" as const }, take: 1 } };
+
+  // Cibles plutôt que jobs : couvre aussi un job perdu ou abandonné par pg-boss avant d'avoir commencé.
+  const late = await db.postTarget.findMany({
+    where: { status: "PENDING", post: { status: "SCHEDULED" }, scheduledAt: { lt: new Date(Date.now() - MAX_LATENESS_MS) } },
+    include: latestJob,
+  });
+  for (const target of late) {
+    await giveUp(target, LATE_NOT_PUBLISHED, new LateNotPublishedError().message, `heure prévue ${target.scheduledAt!.toISOString()}`);
+  }
 
   const stuckWaiting = await db.publishJob.findMany({
-    where: { state: "WAITING", runAt: { lt: waitingCutoff } },
+    where: { state: "WAITING", runAt: { lt: minutesAgo(STUCK_WAITING_MINUTES) }, postTarget: { status: "PENDING", post: { status: "SCHEDULED" } } },
+    include: { postTarget: { select: { scheduledAt: true } } },
   });
 
+  let requeued = 0;
   for (const job of stuckWaiting) {
-    await db.$transaction(async (tx) => {
-      await boss.send(
+    if (isTooLate(job.postTarget.scheduledAt ?? job.runAt)) continue;
+    const sent = await db.$transaction((tx) =>
+      boss.send(
         PUBLISH_QUEUE,
         { postTargetId: job.postTargetId, idempotencyKey: job.idempotencyKey },
         { id: job.idempotencyKey, singletonKey: job.idempotencyKey, db: dbFromPrismaTx(tx) }
-      );
-    });
+      )
+    );
+    // null = le job est déjà en file et attend son tour (envois l'un après l'autre) : rien à signaler.
+    if (sent) requeued++;
   }
-  if (stuckWaiting.length > 0) {
-    await notifyTelegram(`🔁 Réconciliation : ${stuckWaiting.length} job(s) en attente ré-enfilé(s) (jamais démarrés).`);
+  if (requeued > 0) {
+    await notifyTelegram(`🔁 Réconciliation : ${requeued} job(s) en attente ré-enfilé(s) (jamais démarrés).`);
   }
 
   const stuckProcessing = await db.postTarget.findMany({
-    where: { status: "PROCESSING", updatedAt: { lt: processingCutoff } },
+    where: {
+      status: "PROCESSING",
+      OR: [
+        { updatedAt: { lt: minutesAgo(STUCK_PROCESSING_MINUTES) } },
+        { tiktokPublishId: { not: null }, updatedAt: { lt: minutesAgo(TIKTOK_FOLLOW_UP_MINUTES) } },
+      ],
+    },
+    include: latestJob,
   });
 
-  let interrupted = 0;
   for (const target of stuckProcessing) {
     // Brouillon TikTok déjà transmis : on suit son statut au lieu de le déclarer interrompu.
     if (target.platform === "TIKTOK" && target.tiktokPublishId) {
@@ -135,22 +181,16 @@ export async function runReconciliation(): Promise<void> {
       );
       continue;
     }
-    interrupted++;
-    await db.postTarget.update({
-      where: { id: target.id },
-      data: {
-        status: "FAILED",
-        errorCode: "stuck_processing",
-        errorMessage: "Traitement interrompu de manière inattendue — vérifiez manuellement si la publication a eu lieu avant de reprogrammer.",
-      },
-    });
-    await recomputePostStatus(target.postId);
+    await giveUp(target, CHECK_BEFORE_RETRY, checkBeforeRetryMessage(target.platform), "envoi interrompu, sans relance de pg-boss");
   }
-  if (interrupted > 0) {
-    await notifyTelegram(
-      `⚠️ Réconciliation : ${interrupted} publication(s) interrompue(s) en plein vol — vérification manuelle requise (voir Historique).`
-    );
-  }
+
+  // Toutes les cibles sont résolues mais le post est resté « programmé » (base coupée juste après la
+  // dernière livraison) : on recalcule son statut.
+  const unresolvedPosts = await db.post.findMany({
+    where: { status: "SCHEDULED", postTargets: { some: {}, none: { status: { in: ["PENDING", "PROCESSING", "PLATFORM_SCHEDULED"] } } } },
+    select: { id: true },
+  });
+  for (const post of unresolvedPosts) await recomputePostStatus(post.id);
 
   // 3. Vidéos programmées chez YouTube dont la vérification n'a pas conclu (job perdu, service endormi) :
   //    une dernière lecture — publique → PUBLISHED ; supprimée ou toujours privée → échec expliqué ;
