@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Layers, Info, Plus, Loader2, Moon } from "lucide-react";
+import { Layers, Info, Plus, Loader2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,7 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/ui/empty-state";
 import { MediaUploader, type UploadedMedia } from "@/components/library/media-uploader";
-import { BulkCard, type BulkCardState, type TimingUiMode } from "@/components/bulk/bulk-card";
+import { BulkCard, type BulkAccounts, type BulkCardState, type TimingUiMode } from "@/components/bulk/bulk-card";
 import { BulkMediaPicker, type LibraryMedia } from "@/components/bulk/bulk-media-picker";
 import {
   splitHashtags,
@@ -24,12 +24,11 @@ import {
   localToIso,
   localToMs,
   effectiveTiktokTimeMs,
-  cardQuietWindowFields,
 } from "@/lib/bulk-ui";
 import { maxCountInSlidingWindow, TIKTOK_WINDOW_MS } from "@/lib/tiktok-window";
-import { QUIET_WINDOW_LABEL } from "@/lib/schedule-window";
+import { noAnswerMessage } from "@/lib/action-error";
 import { scheduleManyPostsAction, type ScheduleManyInput } from "@/lib/actions/bulk";
-import type { BulkQuotaInfo } from "@/lib/actions/bulk-info";
+import { getScheduledBulkCards, type BulkQuotaInfo } from "@/lib/actions/bulk-info";
 import { getLastUsed, rememberHashtags, truncatePreview } from "@/lib/last-used";
 
 /**
@@ -55,6 +54,7 @@ function makeCard(
   cardCounter += 1;
   return {
     key: `card-${cardCounter}`,
+    bulkKey: crypto.randomUUID(),
     mediaAssetId: media.mediaAssetId,
     name: media.name,
     url: media.url,
@@ -88,6 +88,8 @@ function makeCard(
 // plutôt que de faire planter la page.
 
 type PersistedBulkCard = {
+  /** Absent d'un lot gardé par l'ancienne version de la page. */
+  bulkKey?: string;
   mediaAssetId: string;
   name: string;
   url: string;
@@ -117,6 +119,7 @@ function isPersistedBulkCard(value: unknown): value is PersistedBulkCard {
   const v = value as Record<string, unknown>;
   const platforms = v.platforms as Record<string, unknown> | undefined;
   return (
+    (v.bulkKey === undefined || typeof v.bulkKey === "string") &&
     typeof v.mediaAssetId === "string" &&
     typeof v.name === "string" &&
     typeof v.url === "string" &&
@@ -159,6 +162,7 @@ function cardFromPersisted(p: PersistedBulkCard): BulkCardState {
   cardCounter += 1;
   return {
     key: `card-${cardCounter}`,
+    bulkKey: p.bulkKey ?? crypto.randomUUID(),
     mediaAssetId: p.mediaAssetId,
     name: p.name,
     url: p.url,
@@ -178,16 +182,13 @@ function cardFromPersisted(p: PersistedBulkCard): BulkCardState {
 
 export function BulkComposer({
   libraryMedia,
-  instagramConnected,
-  tiktokConnected,
-  youtubeConnected,
+  accounts,
   initialQuota,
   timezone,
 }: {
   libraryMedia: LibraryMedia[];
-  instagramConnected: boolean;
-  tiktokConnected: boolean;
-  youtubeConnected: boolean;
+  /** Compte principal de chaque réseau connecté : ceux qu'utilise la publication en masse (§44). */
+  accounts: BulkAccounts;
   initialQuota: BulkQuotaInfo;
   /** Fuseau de l'utilisateur (User.timezone, replié sur Europe/Paris — P3-5b). */
   timezone: string;
@@ -197,7 +198,11 @@ export function BulkComposer({
 
   // Les trois plateformes cochées par défaut, mais seulement si connectées (YouTube en plus retombe
   // à faux sur une carte non-vidéo, voir makeCard — un Short exige une vidéo).
-  const platformDefaults = { tiktok: tiktokConnected, instagram: instagramConnected, youtube: youtubeConnected };
+  const platformDefaults = {
+    tiktok: Boolean(accounts.tiktok),
+    instagram: Boolean(accounts.instagram),
+    youtube: Boolean(accounts.youtube),
+  };
 
   const [cards, setCards] = useState<BulkCardState[]>([]);
 
@@ -239,7 +244,22 @@ export function BulkComposer({
           seen.add(p.mediaAssetId);
           restored.push(cardFromPersisted(p));
         }
-        if (restored.length > 0) setCards(restored);
+        if (restored.length > 0) {
+          setCards(restored);
+          // Un envoi interrompu par un rechargement a pu aboutir : ces cartes sont montrées « Programmé »
+          // au lieu d'être proposées à nouveau. Sans réponse, le serveur évite de toute façon le doublon.
+          getScheduledBulkCards(restored.map((c) => c.bulkKey))
+            .then((posts) =>
+              setCards((prev) =>
+                prev.map((c) =>
+                  posts[c.bulkKey] && c.result.status !== "scheduled"
+                    ? { ...c, result: { status: "scheduled", postId: posts[c.bulkKey], earlier: true } }
+                    : c
+                )
+              )
+            )
+            .catch(() => {});
+        }
         setOffsetEnabled(draft.offsetEnabled);
         setManualMode(draft.manualMode);
         setGroupCaption(draft.groupCaption);
@@ -265,6 +285,7 @@ export function BulkComposer({
       }
       const draft: PersistedBulkDraft = {
         cards: pending.map((c) => ({
+          bulkKey: c.bulkKey,
           mediaAssetId: c.mediaAssetId,
           name: c.name,
           url: c.url,
@@ -326,12 +347,6 @@ export function BulkComposer({
   );
   const tiktokWouldExceed = tiktokBusiestCount > initialQuota.tiktok.max;
   const igWouldExceed = igRemaining !== null && igInBatch > igRemaining;
-
-  // Avertissement fenêtre morte 23h-7h (P1-3, non bloquant) : cartes en attente ayant au moins un
-  // horaire effectif dans le créneau où le service dort.
-  const quietCardsCount = pendingCards.filter(
-    (c) => cardQuietWindowFields(c, timingMode, timezone).length > 0
-  ).length;
 
   // Mutation d'une carte ----------------------------------------------------
   function patchCard(key: string, patch: Partial<BulkCardState>) {
@@ -492,6 +507,7 @@ export function BulkComposer({
         hashtags: splitHashtags(card.hashtagsText),
         platforms: card.platforms,
         baseTime: baseIso,
+        bulkKey: card.bulkKey,
         timing:
           timingMode === "offset"
             ? { mode: "offset" }
@@ -519,8 +535,16 @@ export function BulkComposer({
       return;
     }
 
+    const submittedKeys = pendingCards.map((c) => c.key);
     startTransition(async () => {
-      const result = await scheduleManyPostsAction({ items });
+      let result: Awaited<ReturnType<typeof scheduleManyPostsAction>>;
+      try {
+        result = await scheduleManyPostsAction({ items });
+      } catch (err) {
+        // Les cartes gardent leur identifiant : renvoyer le lot ne programme pas deux fois la même vidéo.
+        toast.error(noAnswerMessage(err, "Cliquez à nouveau sur « Programmer » : rien ne sera publié en double."));
+        return;
+      }
 
       if ("error" in result) {
         toast.error(result.error);
@@ -532,20 +556,18 @@ export function BulkComposer({
         return;
       }
 
-      // Applique les résultats PAR CARTE (dans l'ordre des cartes non programmées soumises).
-      setCards((prev) => {
-        let resultIdx = 0;
-        return prev.map((c) => {
-          if (c.result.status === "scheduled") return c;
-          const r = result.results[resultIdx];
-          resultIdx += 1;
+      // Applique les résultats PAR CARTE (même ordre que les cartes envoyées).
+      const resultByCard = new Map(submittedKeys.map((key, i) => [key, result.results[i]]));
+      setCards((prev) =>
+        prev.map((c) => {
+          const r = resultByCard.get(c.key);
           if (!r) return c;
           if (r.ok && r.postId) {
-            return { ...c, result: { status: "scheduled" as const, postId: r.postId } };
+            return { ...c, result: { status: "scheduled" as const, postId: r.postId, earlier: r.alreadyScheduled } };
           }
           return { ...c, result: { status: "failed" as const, message: r.error ?? "Échec de la programmation." } };
-        });
-      });
+        })
+      );
 
       if (result.igQuotaWarning) setIgWarning(result.igQuotaWarning);
 
@@ -799,9 +821,7 @@ export function BulkComposer({
               card={card}
               index={index}
               timingMode={timingMode}
-              tiktokConnected={tiktokConnected}
-              instagramConnected={instagramConnected}
-              youtubeConnected={youtubeConnected}
+              accounts={accounts}
               disabled={isPending}
               timezone={timezone}
               onChange={(patch) => patchCard(card.key, patch)}
@@ -815,17 +835,6 @@ export function BulkComposer({
           title="Ajoutez vos vidéos pour commencer"
           description="Importez plusieurs vidéos ci-dessus ou piochez dans votre médiathèque."
         />
-      )}
-
-      {/* Résumé fenêtre morte 23h-7h (P1-3, non bloquant) — au-dessus de la soumission */}
-      {quietCardsCount > 0 && (
-        <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-[13px] text-amber-700 dark:text-amber-400">
-          <Moon className="mt-0.5 size-4 shrink-0" />
-          <p>
-            {QUIET_WINDOW_LABEL} {quietCardsCount} vidéo{quietCardsCount > 1 ? "s" : ""} de ce lot{" "}
-            {quietCardsCount > 1 ? "sont concernées" : "est concernée"}.
-          </p>
-        </div>
       )}
 
       {/* 4. Soumission */}

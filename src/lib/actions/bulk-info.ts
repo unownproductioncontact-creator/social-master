@@ -1,7 +1,10 @@
 "use server";
 
+import * as z from "zod";
 import { verifySession } from "@/lib/dal";
 import { db } from "@/lib/db";
+import { scheduledPostsByBulkKey } from "@/lib/bulk-scheduler";
+import { principalAccount } from "@/lib/social-accounts";
 import {
   checkTikTokDraftCapacity,
   getInstagramQuotaSnapshot,
@@ -63,11 +66,8 @@ export async function getBulkQuotaInfo(): Promise<BulkQuotaInfo> {
   // Capacité TikTok : scope « tous les comptes TikTok de l'utilisateur » (aligné sur le pré-check du
   // scheduler en masse). additionalDrafts = 0 → on veut juste l'état actuel, pas une réservation.
   // Plafond TikTok PAR compte : celui de la publication en masse, le principal (§44).
-  const tiktokAccount = await db.socialAccount.findFirst({
-    where: { userId: session.userId, platform: "TIKTOK" },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    select: { id: true },
-  });
+  const accounts = await db.socialAccount.findMany({ where: { userId: session.userId } });
+  const tiktokAccount = principalAccount(accounts, "TIKTOK");
   const tiktokScope = tiktokAccount ? { socialAccountId: tiktokAccount.id } : { userId: session.userId };
   const capacity = await checkTikTokDraftCapacity(tiktokScope, 0);
 
@@ -80,12 +80,7 @@ export async function getBulkQuotaInfo(): Promise<BulkQuotaInfo> {
     new Date(now + TIKTOK_EVENT_TIMES_FUTURE_MS)
   );
 
-  const igAccount = await db.socialAccount.findFirst({
-    where: { userId: session.userId, platform: "INSTAGRAM" },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }], // compte principal (§44), celui de la publication en masse
-    select: { id: true },
-  });
-
+  const igAccount = principalAccount(accounts, "INSTAGRAM"); // celui de la publication en masse (§44)
   const igSnapshot = igAccount ? await getInstagramQuotaSnapshot(igAccount.id) : null;
 
   return {
@@ -100,4 +95,15 @@ export async function getBulkQuotaInfo(): Promise<BulkQuotaInfo> {
       connected: Boolean(igAccount),
     },
   };
+}
+
+/**
+ * Cartes déjà programmées par un envoi dont la réponse s'est perdue (page rechargée, réseau coupé) :
+ * identifiant de carte → post. La page les affiche « Programmé » au lieu de les proposer à nouveau.
+ */
+export async function getScheduledBulkCards(bulkKeys: string[]): Promise<Record<string, string>> {
+  const session = await verifySession();
+  const parsed = z.array(z.string().max(64)).max(500).safeParse(bulkKeys);
+  if (!parsed.success) return {};
+  return Object.fromEntries(await scheduledPostsByBulkKey(session.userId, parsed.data));
 }

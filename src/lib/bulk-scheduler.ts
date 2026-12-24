@@ -151,12 +151,16 @@ export type BulkItem = {
   platforms: SelectedPlatforms;
   baseTime: Date;
   timing: BulkTiming;
+  /** Identifiant de la carte côté navigateur, le même à chaque nouvel essai (Post.bulkKey). */
+  bulkKey?: string;
 };
 
 export type BulkItemResult = {
   index: number;
   ok: boolean;
   postId?: string;
+  /** Post créé par un envoi précédent de la même carte : rien de nouveau n'a été programmé. */
+  alreadyScheduled?: boolean;
   error?: string;
 };
 
@@ -237,11 +241,7 @@ async function precheckTikTokWindow(
   const minNew = Math.min(...newTimes);
   const maxNew = Math.max(...newTimes);
   // Le plafond de 5 brouillons / 24 h est PAR compte TikTok : on compte celui que vise le lot, le principal (§44).
-  const tiktokAccount = await db.socialAccount.findFirst({
-    where: { userId, platform: "TIKTOK" },
-    orderBy: [{ isPrincipal: "desc" }, { createdAt: "asc" }, { id: "asc" }],
-    select: { id: true },
-  });
+  const tiktokAccount = principalAccount(await db.socialAccount.findMany({ where: { userId } }), "TIKTOK");
   const existing = await getTikTokDraftEventTimes(
     tiktokAccount ? { socialAccountId: tiktokAccount.id } : { userId },
     new Date(minNew - windowMs),
@@ -332,7 +332,7 @@ async function validateItem(
     return { ok: false, error: "YouTube Shorts : sélectionnez une seule vidéo." };
   }
 
-  // Publication en masse = comptes PRINCIPAUX (le plus ancien de chaque réseau, §44) ; un autre compte
+  // Publication en masse = comptes PRINCIPAUX de chaque réseau (§44) ; un autre compte
   // (chaîne de clips…) se choisit post par post dans le composer ou avec Claude.
   const accounts = await db.socialAccount.findMany({ where: { userId } });
   const instagramAccount = principalAccount(accounts, "INSTAGRAM");
@@ -362,6 +362,19 @@ async function validateItem(
   };
 }
 
+/** Posts déjà sortis de l'état brouillon pour ces identifiants de carte (identifiant → post). */
+export async function scheduledPostsByBulkKey(userId: string, bulkKeys: string[]): Promise<Map<string, string>> {
+  if (bulkKeys.length === 0) return new Map();
+  const posts = await db.post.findMany({
+    where: { userId, bulkKey: { in: bulkKeys }, status: { not: "DRAFT" } },
+    select: { id: true, bulkKey: true },
+  });
+  return new Map(posts.map((p) => [p.bulkKey!, p.id]));
+}
+
+/** En deçà, un brouillon de la même carte est encore en cours de programmation par l'envoi précédent. */
+const BULK_IN_PROGRESS_MS = 2 * 60 * 1000;
+
 /**
  * Crée et programme UN item dans SA PROPRE transaction (Post + PostMedia + PostTarget), puis appelle
  * `schedulePost` avec les horaires calculés. Ne jette jamais : renvoie `{ postId }` ou `{ error }`.
@@ -370,21 +383,47 @@ async function validateItem(
  * On ne l'imbrique donc PAS dans la transaction de création : on crée d'abord le brouillon, puis on
  * programme. Si la programmation échoue, on supprime le brouillon orphelin pour ne pas laisser de
  * DRAFT à moitié créé (comportement propre : soit l'item est programmé, soit rien ne subsiste).
+ *
+ * Avec un `bulkKey`, la transaction cherche d'abord le post d'un envoi précédent de la même carte
+ * (réponse perdue) : déjà programmé → renvoyé tel quel ; brouillon récent → l'autre envoi travaille
+ * encore ; brouillon ancien → envoi interrompu, on termine sa programmation sans créer de second post.
  */
 async function createAndScheduleItem(
   userId: string,
   item: BulkItem,
   validated: ValidatedItem
-): Promise<{ postId: string } | { error: string }> {
+): Promise<{ postId: string; alreadyScheduled?: boolean } | { error: string }> {
   const timesResult = computeTargetTimes(item.baseTime, item.platforms, item.timing);
   if ("error" in timesResult) return { error: timesResult.error };
 
   let postId: string;
+  let previous = false;
   try {
-    const post = await db.$transaction(async (tx) => {
+    const outcome = await db.$transaction(async (tx) => {
+      if (item.bulkKey) {
+        // Pas de contrainte d'unicité en base : ce verrou, tenu jusqu'à la fin de la transaction, empêche
+        // deux envois simultanés de la même carte de ne rien trouver tous les deux.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${item.bulkKey}::text))`;
+        const existing = await tx.post.findFirst({
+          where: { userId, bulkKey: item.bulkKey },
+          orderBy: { createdAt: "asc" },
+          select: { id: true, status: true, updatedAt: true },
+        });
+        if (existing) {
+          const inProgress =
+            existing.status === "DRAFT" && Date.now() - existing.updatedAt.getTime() < BULK_IN_PROGRESS_MS;
+          // Reprise : `updatedAt` avance, un envoi simultané voit alors « en cours » et ne le reprend pas aussi.
+          if (existing.status === "DRAFT" && !inProgress) {
+            await tx.post.update({ where: { id: existing.id }, data: { bulkKey: item.bulkKey } });
+          }
+          return { existing, inProgress };
+        }
+      }
+
       const created = await tx.post.create({
         data: {
           userId,
+          bulkKey: item.bulkKey ?? null,
           caption: item.caption,
           hashtags: item.hashtags ?? [],
           status: "DRAFT",
@@ -438,9 +477,18 @@ async function createAndScheduleItem(
         });
       }
 
-      return created;
+      return { created };
     });
-    postId = post.id;
+    if (outcome.existing) {
+      if (outcome.inProgress) {
+        return { error: "Cette vidéo est déjà en cours de programmation : réessayez dans 2 minutes." };
+      }
+      if (outcome.existing.status !== "DRAFT") return { postId: outcome.existing.id, alreadyScheduled: true };
+      previous = true;
+      postId = outcome.existing.id;
+    } else {
+      postId = outcome.created.id;
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : "Erreur inconnue";
     return { error: `Échec de la création : ${message}` };
@@ -456,12 +504,13 @@ async function createAndScheduleItem(
     timesResult.targetTimes
   );
   if (scheduleResult.error) {
-    // Nettoie le brouillon orphelin : pas de DRAFT à moitié créé si la programmation a échoué.
-    await db.post.delete({ where: { id: postId } }).catch(() => {});
+    // Nettoie le brouillon orphelin : pas de DRAFT à moitié créé si la programmation a échoué. Celui d'un
+    // envoi précédent est gardé : il a pu être modifié à la main depuis.
+    if (!previous) await db.post.delete({ where: { id: postId } }).catch(() => {});
     return { error: scheduleResult.error };
   }
 
-  return { postId };
+  return previous ? { postId, alreadyScheduled: true } : { postId };
 }
 
 /**
@@ -486,12 +535,17 @@ export async function scheduleManyPosts(
     return { blocked: false, results: [], scheduled: 0, failed: 0 };
   }
 
+  // Cartes déjà programmées par un envoi précédent : hors des contrôles de capacité, sinon leurs propres
+  // posts bloqueraient le renvoi du lot.
+  const alreadyScheduled = await scheduledPostsByBulkKey(userId, items.flatMap((i) => i.bulkKey ?? []));
+  const newItems = items.filter((i) => !i.bulkKey || !alreadyScheduled.has(i.bulkKey));
+
   // 1. Pré-check FENÊTRÉ de capacité TikTok — AVANT toute écriture (P1-4). On mesure les fenêtres
   //    glissantes de 24 h autour des horaires TikTok EFFECTIFS du lot (existants + nouveaux), au lieu
   //    de comparer le total du lot au plafond (ce qui bloquait à tort un lot étalé sur plusieurs jours).
   const windowMs =
     options.windowHours != null ? options.windowHours * 60 * 60 * 1000 : TIKTOK_WINDOW_MS;
-  const tiktokBlockMessage = await precheckTikTokWindow(userId, items, windowMs);
+  const tiktokBlockMessage = await precheckTikTokWindow(userId, newItems, windowMs);
   if (tiktokBlockMessage) {
     return { blocked: true, message: tiktokBlockMessage };
   }
@@ -499,12 +553,9 @@ export async function scheduleManyPosts(
   // 2. Snapshot quota Instagram (avertissement NON bloquant). On le lit une seule fois pour le lot,
   //    sur le compte Instagram de l'utilisateur, uniquement si au moins un item cible Instagram.
   let igQuotaWarning: string | undefined;
-  const igTargetsInBatch = items.filter((i) => i.platforms.instagram).length;
+  const igTargetsInBatch = newItems.filter((i) => i.platforms.instagram).length;
   if (igTargetsInBatch > 0) {
-    const igAccount = await db.socialAccount.findFirst({
-      where: { userId, platform: "INSTAGRAM" },
-      orderBy: [{ isPrincipal: "desc" }, { createdAt: "asc" }, { id: "asc" }], // compte principal (§44)
-    });
+    const igAccount = principalAccount(await db.socialAccount.findMany({ where: { userId } }), "INSTAGRAM"); // §44
     if (igAccount) {
       const snapshot = await getInstagramQuotaSnapshot(igAccount.id);
       if (snapshot) {
@@ -524,6 +575,12 @@ export async function scheduleManyPosts(
   for (let index = 0; index < items.length; index++) {
     const item = items[index];
 
+    const previousPostId = item.bulkKey ? alreadyScheduled.get(item.bulkKey) : undefined;
+    if (previousPostId) {
+      results.push({ index, ok: true, postId: previousPostId, alreadyScheduled: true });
+      continue;
+    }
+
     const validation = await validateItem(userId, item);
     if (!validation.ok) {
       results.push({ index, ok: false, error: validation.error });
@@ -534,7 +591,12 @@ export async function scheduleManyPosts(
     if ("error" in outcome) {
       results.push({ index, ok: false, error: outcome.error });
     } else {
-      results.push({ index, ok: true, postId: outcome.postId });
+      results.push({
+        index,
+        ok: true,
+        postId: outcome.postId,
+        ...(outcome.alreadyScheduled ? { alreadyScheduled: true } : {}),
+      });
     }
   }
 

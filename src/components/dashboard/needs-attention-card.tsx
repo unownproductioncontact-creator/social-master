@@ -1,15 +1,29 @@
 import Link from "next/link";
+import { formatInTimeZone } from "date-fns-tz";
 import { Card } from "@/components/ui/card";
-import { StatusBadge, postStatusTone, postStatusLabel } from "@/components/ui/status-badge";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { platformLabel } from "@/components/ui/platform-chip";
+import { buttonVariants } from "@/components/ui/button";
 import { CopyCaptionButton } from "@/components/history/copy-caption-button";
+import { AccountWarningNote } from "@/components/composer/account-warning-note";
+import { RetryPost } from "@/components/composer/retry-post";
+import { TikTokDoneButton } from "@/components/dashboard/tiktok-done-button";
 
-/** Post FAILED ou PARTIALLY_PUBLISHED (échec déjà résolu côté serveur au premier message d'erreur). */
-export type ActionablePost = {
+/** Post en retard, bloqué ou en échec (getPostsToCheck). */
+export type PostToCheck = {
   id: string;
   caption: string;
-  /** "FAILED" | "PARTIALLY_PUBLISHED" — alimente postStatusTone/postStatusLabel. */
-  status: string;
-  errorMessage: string | null;
+  /** Cibles concernées seulement ; `late` = heure dépassée et toujours rien de publié. */
+  problems: {
+    id: string;
+    platform: string;
+    account: string | null;
+    late: boolean;
+    scheduledAt: Date | null;
+    errorMessage: string | null;
+  }[];
+  /** Relance possible d'un clic (retryKind). */
+  retry: "late" | "check" | null;
 };
 
 /** Cible TikTok en mode brouillon arrivée dans l'inbox, en attente de finalisation manuelle. */
@@ -21,76 +35,132 @@ export type PendingTikTokDraft = {
   captionOverride: string | null;
 };
 
+/** Lignes affichées avant « Voir tout » : le bloc est en haut de page, il ne doit pas la remplir. */
+const MAX_ROWS = 5;
+
 /**
- * Carte « À traiter » (P2-2 + P1-5c) : tout ce qui attend une action du user, séparé de « Prochaines
- * publications » pour ne plus jamais mélanger un échec passé avec un post à venir. Deux sections
- * optionnelles — échecs/succès partiels (lien vers le composer) puis brouillons TikTok en attente
- * (légende à copier soi-même, cf. CLAUDE.md §2 : pas de champ caption sur l'API inbox TikTok).
- * Masquée entièrement s'il n'y a rien à traiter.
+ * Bloc « À vérifier », en HAUT du tableau de bord : tout ce qui n'est pas parti comme prévu ou qui ne
+ * partira pas sans une action. Masqué entièrement quand tout va bien.
  */
 export function NeedsAttentionCard({
-  failedPosts,
-  tiktokDrafts,
+  posts,
+  accountWarnings,
+  timezone,
 }: {
-  failedPosts: ActionablePost[];
-  tiktokDrafts: PendingTikTokDraft[];
+  posts: PostToCheck[];
+  /** Un avertissement par compte à reconnecter (accountWarning). */
+  accountWarnings: string[];
+  timezone: string;
 }) {
-  if (failedPosts.length === 0 && tiktokDrafts.length === 0) return null;
+  if (posts.length === 0 && accountWarnings.length === 0) return null;
+  const hasLate = posts.some((post) => post.problems.some((p) => p.late));
+
+  return (
+    <Card className="gap-0 border-destructive/40 py-0">
+      <h2 className="border-b border-border px-[15px] py-3 text-[13.5px] font-semibold">À vérifier</h2>
+      <div className="flex flex-col">
+        {accountWarnings.map((warning) => (
+          <div key={warning} className="border-b border-border px-[15px] py-[11px] last:border-b-0">
+            <AccountWarningNote message={warning} />
+          </div>
+        ))}
+        {posts.slice(0, MAX_ROWS).map((post) => {
+          const late = post.problems.some((p) => p.late);
+          return (
+            <div key={post.id} className="space-y-2 border-b border-border px-[15px] py-[11px] last:border-b-0">
+              <div className="flex items-start gap-3">
+                <Link
+                  href={`/composer/${post.id}`}
+                  className="block min-w-0 flex-1 truncate text-[13.5px] font-semibold hover:underline"
+                >
+                  {post.caption || "(sans légende)"}
+                </Link>
+                <StatusBadge tone="err">{late ? "En retard" : "Échec"}</StatusBadge>
+              </div>
+              {post.problems.map((problem) => (
+                <p key={problem.id} className="text-[12px] break-words text-destructive">
+                  {platformLabel(problem.platform)}
+                  {problem.account && ` (${problem.account})`} :{" "}
+                  {problem.late && problem.scheduledAt
+                    ? `prévu le ${formatInTimeZone(problem.scheduledAt, timezone, "dd/MM 'à' HH:mm")}, toujours pas publié.`
+                    : (problem.errorMessage ?? "la publication a échoué.")}
+                </p>
+              ))}
+              {post.retry ? (
+                <RetryPost
+                  postId={post.id}
+                  kind={post.retry}
+                  timezone={timezone}
+                  destinations={post.problems.map(({ platform, account }) => ({ platform, account }))}
+                />
+              ) : (
+                <Link href={`/composer/${post.id}`} className={buttonVariants({ variant: "outline", size: "sm" })}>
+                  Ouvrir le post
+                </Link>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {posts.length > MAX_ROWS && (
+        <p className="border-t border-border px-[15px] py-2.5 text-[12px] text-muted-foreground">
+          Et {posts.length - MAX_ROWS} de plus :{" "}
+          <Link
+            href={`/history?filter=${hasLate ? "upcoming" : "failed"}`}
+            className="font-semibold underline underline-offset-2"
+          >
+            voir dans l’historique
+          </Link>
+        </p>
+      )}
+    </Card>
+  );
+}
+
+/**
+ * « TikTok à finaliser » : la vidéo est dans l'app TikTok, l'utilisateur la publie lui-même en collant la
+ * légende (CLAUDE.md §2 : pas de champ légende sur un brouillon). « C'est fait » la retire de la liste.
+ */
+export function TikTokToFinishCard({ drafts }: { drafts: PendingTikTokDraft[] }) {
+  if (drafts.length === 0) return null;
 
   return (
     <Card className="gap-0 py-0">
-      <h3 className="border-b border-border px-[15px] py-3 text-[13.5px] font-semibold">
-        À traiter
-      </h3>
+      <h3 className="border-b border-border px-[15px] py-3 text-[13.5px] font-semibold">TikTok à finaliser</h3>
       <div className="flex flex-col">
-        {failedPosts.map((post) => (
-          <Link
-            key={post.id}
-            href={`/composer/${post.id}`}
-            className="flex items-center gap-3 border-b border-border px-[15px] py-[11px] last:border-b-0 transition-colors hover:bg-muted/50"
-          >
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[13.5px] font-semibold">
-                {post.caption || "(sans légende)"}
-              </p>
-              {post.errorMessage && (
-                <p className="mt-0.5 truncate text-[12px] text-destructive">{post.errorMessage}</p>
-              )}
-            </div>
-            <StatusBadge tone={postStatusTone(post.status)}>
-              {postStatusLabel(post.status)}
-            </StatusBadge>
-          </Link>
-        ))}
-        {tiktokDrafts.map((draft) => (
+        {drafts.slice(0, MAX_ROWS).map((draft) => (
           <div
             key={draft.targetId}
-            className="flex items-center gap-3 border-b border-border px-[15px] py-[11px] last:border-b-0"
+            className="flex flex-col gap-2 border-b border-border px-[15px] py-[11px] last:border-b-0 sm:flex-row sm:items-center sm:gap-3"
           >
             <Link
               href={`/composer/${draft.postId}`}
-              className="block min-w-0 flex-1 truncate text-[13.5px] font-semibold hover:underline"
+              className="block min-w-0 truncate text-[13.5px] font-semibold hover:underline sm:flex-1"
             >
               {draft.caption || "(sans légende)"}
             </Link>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
               <CopyCaptionButton
                 caption={draft.caption}
                 hashtags={draft.hashtags}
                 captionOverride={draft.captionOverride}
               />
-              <StatusBadge tone={postStatusTone("SENT_TO_INBOX")}>
-                {postStatusLabel("SENT_TO_INBOX")}
-              </StatusBadge>
+              <TikTokDoneButton targetId={draft.targetId} />
             </div>
           </div>
         ))}
       </div>
-      {tiktokDrafts.length > 0 && (
-        <p className="border-t border-border px-[15px] py-2.5 text-[11.5px] text-muted-foreground">
-          La vidéo vous attend dans les notifications de l’app TikTok.
-        </p>
-      )}
+      <p className="border-t border-border px-[15px] py-2.5 text-[11.5px] text-muted-foreground">
+        La vidéo vous attend dans les notifications de l’app TikTok.
+        {drafts.length > MAX_ROWS && (
+          <>
+            {" "}
+            <Link href="/history?filter=tiktok" className="font-semibold underline underline-offset-2">
+              Voir les {drafts.length}
+            </Link>
+          </>
+        )}
+      </p>
     </Card>
   );
 }

@@ -11,6 +11,10 @@ import { PlatformChip } from "@/components/ui/platform-chip";
 import { CopyCaptionButton } from "@/components/history/copy-caption-button";
 import { buttonVariants } from "@/components/ui/button";
 import { AutoRefresh } from "@/components/util/auto-refresh";
+import { TikTokDoneButton } from "@/components/dashboard/tiktok-done-button";
+import { accountTagger } from "@/lib/account-view";
+import { tiktokToFinishWhere, upcomingTargetsWhere } from "@/lib/dashboard-data";
+import { isTargetLate, isTikTokFinalized } from "@/lib/post-attention";
 import { getPublicMediaUrl } from "@/lib/storage";
 import { History as HistoryIcon, Info } from "lucide-react";
 
@@ -64,25 +68,21 @@ export default async function HistoryPage(props: PageProps<"/history">) {
       ? Math.min(parsedLimit, MAX_LIMIT)
       : DEFAULT_LIMIT;
 
-  // Horaire effectif d'une cible = target.scheduledAt ?? post.scheduledAt (voir dashboard/scheduler) —
-  // « à venir » compare cette valeur coalescée à maintenant, d'où le OR ci-dessous.
   const now = new Date();
-  const where: Prisma.PostTargetWhereInput = { post: { userId: session.userId } };
-  if (filter === "upcoming") {
-    // PLATFORM_SCHEDULED : vidéo déjà chez YouTube, publiée par YouTube à l'heure prévue (§38) — à venir aussi.
-    where.status = { in: ["PENDING", "PROCESSING", "PLATFORM_SCHEDULED"] };
-    where.OR = [{ scheduledAt: { gte: now } }, { scheduledAt: null, post: { scheduledAt: { gte: now } } }];
-  } else if (filter === "failed") {
-    where.status = "FAILED";
-  } else if (filter === "tiktok") {
-    where.platform = "TIKTOK";
-    where.status = "SENT_TO_INBOX";
-  }
+  let where: Prisma.PostTargetWhereInput = { post: { userId: session.userId } };
+  if (filter === "upcoming") where = upcomingTargetsWhere(session.userId);
+  else if (filter === "failed") where.status = "FAILED";
+  else if (filter === "tiktok") where = tiktokToFinishWhere(session.userId, now);
 
-  const targets = await db.postTarget.findMany({
+  const accounts = await db.socialAccount.findMany({
+    where: { userId: session.userId },
+    select: { platform: true },
+  });
+  const tagAccount = accountTagger(accounts);
+  const rows = await db.postTarget.findMany({
     where,
     include: {
-      socialAccount: { select: { label: true } },
+      socialAccount: { select: { platform: true, username: true, label: true } },
       post: {
         include: {
           postMedia: {
@@ -97,7 +97,9 @@ export default async function HistoryPage(props: PageProps<"/history">) {
     take: limit,
   });
 
-  const showMore = targets.length === limit && limit < MAX_LIMIT;
+  const showMore = rows.length === limit && limit < MAX_LIMIT;
+  // « C'est fait » : le brouillon a été publié depuis l'app TikTok, il n'est plus à finaliser.
+  const targets = filter === "tiktok" ? rows.filter((t) => !isTikTokFinalized(t.platformOptions)) : rows;
 
   return (
     <div className="space-y-4">
@@ -149,10 +151,16 @@ export default async function HistoryPage(props: PageProps<"/history">) {
           <div className="flex flex-col">
             {targets.map((target) => {
               const effectiveAt = target.scheduledAt ?? target.post.scheduledAt;
+              const finalized = target.status === "SENT_TO_INBOX" && isTikTokFinalized(target.platformOptions);
+              const toFinish = target.platform === "TIKTOK" && target.status === "SENT_TO_INBOX" && !finalized;
               const isTikTokDraft =
                 target.platform === "TIKTOK" &&
                 target.publishMode === "TIKTOK_DRAFT" &&
                 (target.status === "SENT_TO_INBOX" || target.status === "PUBLISHED");
+              const late =
+                target.post.status !== "DRAFT" &&
+                isTargetLate({ status: target.status, scheduledAt: effectiveAt }, now);
+              const status = finalized ? "PUBLISHED" : target.status;
               const firstMedia = target.post.postMedia[0]?.mediaAsset;
               const thumbKey = firstMedia
                 ? firstMedia.thumbnailKey ?? (firstMedia.mimeType.startsWith("image/") ? firstMedia.storageKey : null)
@@ -161,9 +169,9 @@ export default async function HistoryPage(props: PageProps<"/history">) {
               return (
                 <div
                   key={target.id}
-                  className="flex items-center gap-3 border-b border-border px-[15px] py-[11px] last:border-b-0 hover:bg-muted/40"
+                  className="flex flex-col gap-2 border-b border-border px-[15px] py-[11px] last:border-b-0 hover:bg-muted/40 sm:flex-row sm:items-center sm:gap-3"
                 >
-                  <Link href={`/composer/${target.postId}`} className="flex min-w-0 flex-1 items-center gap-3">
+                  <Link href={`/composer/${target.postId}`} className="flex min-w-0 items-center gap-3 sm:flex-1">
                     {thumbKey ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
@@ -195,7 +203,7 @@ export default async function HistoryPage(props: PageProps<"/history">) {
                       <div className="mt-1 flex flex-wrap items-center gap-1.5">
                         <PlatformChip
                           platform={target.platform}
-                          account={target.socialAccount.label}
+                          account={tagAccount(target.socialAccount)}
                           time={effectiveAt ? formatInTimeZone(effectiveAt, timezone, "dd/MM HH:mm") : undefined}
                         />
                         <span className="text-[11px] text-muted-foreground">
@@ -207,16 +215,17 @@ export default async function HistoryPage(props: PageProps<"/history">) {
                       )}
                     </div>
                   </Link>
-                  <div className="flex shrink-0 items-center gap-2">
-                    {isTikTokDraft && (
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {isTikTokDraft && !finalized && (
                       <CopyCaptionButton
                         caption={target.post.caption}
                         hashtags={target.post.hashtags}
                         captionOverride={target.captionOverride}
                       />
                     )}
-                    <StatusBadge tone={postStatusTone(target.status)}>
-                      {postStatusLabel(target.status)}
+                    {toFinish && <TikTokDoneButton targetId={target.id} />}
+                    <StatusBadge tone={late ? "err" : postStatusTone(status)}>
+                      {late ? "En retard" : postStatusLabel(status)}
                     </StatusBadge>
                   </div>
                 </div>

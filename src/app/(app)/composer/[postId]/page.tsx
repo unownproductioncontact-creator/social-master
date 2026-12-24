@@ -17,7 +17,10 @@ import { AutoRefresh } from "@/components/util/auto-refresh";
 import { collaboratorsFromOptions } from "@/lib/instagram-collaborators";
 import { trialFromOptions } from "@/lib/instagram-trial";
 import { tiktokDraftTimingFromOptions } from "@/lib/tiktok-options";
-import { accountChoicesFrom, type AccountPlatform } from "@/lib/social-accounts";
+import { accountTagger, channelGroups } from "@/lib/account-view";
+import { accountWarning } from "@/lib/account-warning";
+import { isTikTokFinalized } from "@/lib/post-attention";
+import { TikTokDoneButton } from "@/components/dashboard/tiktok-done-button";
 import { getInstagramStatsForTarget } from "@/lib/instagram-stats-service";
 import { InstagramMediaStats } from "@/components/stats/instagram-media-stats";
 
@@ -38,7 +41,10 @@ export default async function EditPostPage(props: PageProps<"/composer/[postId]"
   const [post, mediaAssets, accounts, user] = await Promise.all([
     db.post.findUnique({
       where: { id: postId },
-      include: { postMedia: true, postTargets: { include: { socialAccount: { select: { label: true } } } } },
+      include: {
+        postMedia: true,
+        postTargets: { include: { socialAccount: { select: { platform: true, username: true, label: true, status: true } } } },
+      },
     }),
     db.mediaAsset.findMany({ where: { userId: session.userId, status: "READY" }, orderBy: { createdAt: "desc" } }),
     db.socialAccount.findMany({ where: { userId: session.userId } }),
@@ -53,7 +59,7 @@ export default async function EditPostPage(props: PageProps<"/composer/[postId]"
   // la légende doit être copiable ICI (jusqu'à présent uniquement depuis l'Historique), au moment
   // même où le lien de la notification Telegram ramène sur cette page (voir worker/publish-job.ts).
   const tiktokInboxTarget = post.postTargets.find(
-    (t) => t.platform === "TIKTOK" && t.status === "SENT_TO_INBOX"
+    (t) => t.platform === "TIKTOK" && t.status === "SENT_TO_INBOX" && !isTikTokFinalized(t.platformOptions)
   );
 
   const mediaOptions = mediaAssets.map((m) => ({
@@ -71,6 +77,7 @@ export default async function EditPostPage(props: PageProps<"/composer/[postId]"
   }));
 
   const isDraft = post.status === "DRAFT";
+  const tagAccount = accountTagger(accounts);
   // Vidéo déjà chez YouTube (publiée, ou programmée là-bas, §38) : modifiable sur place (§39).
   const youtubeVideoOnline = post.postTargets.some(
     (t) => t.platform === "YOUTUBE" && t.platformPostId && (t.status === "PUBLISHED" || t.status === "PLATFORM_SCHEDULED")
@@ -118,7 +125,7 @@ export default async function EditPostPage(props: PageProps<"/composer/[postId]"
               description={
                 isDraft
                   ? "Ce brouillon et son contenu seront définitivement supprimés. Les médias associés resteront dans votre médiathèque."
-                  : "Le post sera retiré de votre planificateur et sa programmation annulée. Le contenu déjà envoyé sur TikTok ou publié sur Instagram n’est pas affecté. Les médias resteront dans votre médiathèque."
+                  : "Le post sera retiré de votre planificateur et sa programmation annulée. Ce qui est déjà publié ou envoyé sur TikTok reste en ligne. Les médias resteront dans votre médiathèque."
               }
             />
           </>
@@ -131,22 +138,21 @@ export default async function EditPostPage(props: PageProps<"/composer/[postId]"
             <Info className="mt-0.5 size-4 shrink-0" />
             <p>La vidéo vous attend dans les notifications de l’app TikTok.</p>
           </div>
-          <CopyCaptionButton
-            caption={post.caption}
-            hashtags={post.hashtags}
-            captionOverride={tiktokInboxTarget.captionOverride}
-          />
+          <div className="flex flex-wrap gap-2">
+            <CopyCaptionButton
+              caption={post.caption}
+              hashtags={post.hashtags}
+              captionOverride={tiktokInboxTarget.captionOverride}
+            />
+            <TikTokDoneButton targetId={tiktokInboxTarget.id} />
+          </div>
         </div>
       )}
 
       {isDraft ? (
         <PostComposerForm
           mediaOptions={mediaOptions}
-          instagramConnected={accounts.some((a) => a.platform === "INSTAGRAM")}
-          tiktokConnected={accounts.some((a) => a.platform === "TIKTOK")}
-          youtubeConnected={accounts.some((a) => a.platform === "YOUTUBE")}
-          facebookConnected={accounts.some((a) => a.platform === "FACEBOOK")}
-          accountChoices={accountChoicesFrom(accounts)}
+          channels={channelGroups(accounts)}
           timezone={user?.timezone ?? "Europe/Paris"}
           servedPlatforms={servedPlatforms}
           initialPost={{
@@ -157,14 +163,12 @@ export default async function EditPostPage(props: PageProps<"/composer/[postId]"
               .slice()
               .sort((a, b) => a.position - b.position)
               .map((pm) => pm.mediaAssetId),
-            targetInstagram: post.postTargets.some((t) => t.platform === "INSTAGRAM"),
+            // Compte de chaque cible (§44).
+            destinations: Object.fromEntries(post.postTargets.map((t) => [t.platform, t.socialAccountId])),
             targetInstagramStory: post.postTargets.some((t) => t.platform === "INSTAGRAM" && t.contentType === "STORY"),
-            targetTiktok: post.postTargets.some((t) => t.platform === "TIKTOK"),
             tiktokDraftTiming: tiktokDraftTimingFromOptions(
               post.postTargets.find((t) => t.platform === "TIKTOK")?.platformOptions
             ),
-            targetYoutube: post.postTargets.some((t) => t.platform === "YOUTUBE"),
-            targetFacebook: post.postTargets.some((t) => t.platform === "FACEBOOK"),
             youtubeTitle:
               (post.postTargets.find((t) => t.platform === "YOUTUBE")?.platformOptions as { title?: string } | null)
                 ?.title ?? undefined,
@@ -175,10 +179,6 @@ export default async function EditPostPage(props: PageProps<"/composer/[postId]"
               post.postTargets.find((t) => t.platform === "INSTAGRAM")?.platformOptions
             ),
             instagramTrial: igTrial,
-            // Compte de chaque cible (§44).
-            accountIds: Object.fromEntries(
-              post.postTargets.map((t) => [t.platform as AccountPlatform, t.socialAccountId])
-            ) as Partial<Record<AccountPlatform, string>>,
           }}
         />
       ) : (
@@ -227,12 +227,13 @@ export default async function EditPostPage(props: PageProps<"/composer/[postId]"
             id: t.id,
             platform: t.platform,
             status: t.status,
+            errorCode: t.errorCode,
             errorMessage: t.errorMessage,
             platformPostUrl: t.platformPostUrl,
             scheduledAt: t.scheduledAt,
-            accountLabel: t.socialAccount.label,
+            accountLabel: tagAccount(t.socialAccount),
+            accountWarning: accountWarning(t.socialAccount),
           }))}
-          canSchedule={Boolean(post.postMedia.length > 0 && post.postTargets.length > 0)}
         />
       </div>
     </div>

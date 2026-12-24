@@ -11,10 +11,9 @@
 // donc à additionner des minutes à cette heure locale « murale » — sans conversion de fuseau, ce qui
 // est exactement le comportement attendu par l'utilisateur qui voit ces champs. Plus bas, une AUTRE
 // famille de fonctions (localToDate et consorts) fait la VRAIE conversion de fuseau (date-fns-tz),
-// nécessaire pour soumettre au serveur et pour comparer un horaire à la fenêtre morte du service.
+// nécessaire pour soumettre au serveur.
 
 import { fromZonedTime, formatInTimeZone } from "date-fns-tz";
-import { isInQuietWindow } from "@/lib/schedule-window";
 
 /**
  * Découpe une saisie de hashtags en tokens normalisés, EXACTEMENT comme le composer mono-post
@@ -241,7 +240,7 @@ export function dateToLocal(date: Date, timezone: string): string {
 }
 
 // -----------------------------------------------------------------------------
-// Horaires effectifs par carte (P1-4 compteur TikTok fenêtré, P1-3 avertissement fenêtre morte)
+// Horaires effectifs par carte (P1-4 compteur TikTok fenêtré)
 // -----------------------------------------------------------------------------
 
 export type BulkTimingMode = "offset" | "simultaneous" | "custom";
@@ -273,48 +272,4 @@ export function effectiveTiktokTimeMs(
   const raw = timingMode === "custom" ? card.tiktokTime : card.dateTime;
   const ms = localToMs(raw, timezone);
   return Number.isFinite(ms) ? ms : null;
-}
-
-/** Un champ horaire d'une carte concerné par un contrôle (fenêtre morte…), avec son nom et sa valeur brute. */
-export type TimedField = {
-  field: "dateTime" | "tiktokTime" | "instagramTime" | "youtubeTime";
-  value: string;
-};
-
-/**
- * Champs horaires PERTINENTS d'une carte selon le mode de timing et les plateformes cochées :
- *  - offset/simultané : un seul champ partagé (`dateTime`), pertinent dès qu'au moins une plateforme
- *    est cochée (c'est le seul horaire que l'utilisateur voit dans ce mode) ;
- *  - custom : un champ par plateforme cochée (`tiktokTime`/`instagramTime`/`youtubeTime`).
- * Un champ grisé (plateforme non ciblée) n'est jamais renvoyé.
- */
-export function relevantTimeFields(card: CardTimeFields, timingMode: BulkTimingMode): TimedField[] {
-  if (timingMode === "custom") {
-    const fields: TimedField[] = [];
-    if (card.platforms.tiktok) fields.push({ field: "tiktokTime", value: card.tiktokTime });
-    if (card.platforms.instagram) fields.push({ field: "instagramTime", value: card.instagramTime });
-    if (card.platforms.youtube) fields.push({ field: "youtubeTime", value: card.youtubeTime ?? "" });
-    return fields;
-  }
-  if (card.platforms.tiktok || card.platforms.instagram || card.platforms.youtube) {
-    return [{ field: "dateTime", value: card.dateTime }];
-  }
-  return [];
-}
-
-/**
- * Parmi les champs horaires pertinents d'une carte (relevantTimeFields), ceux qui tombent dans la
- * fenêtre morte 23h-7h du service (isInQuietWindow) — sert au marqueur ambre par carte ET au résumé
- * du lot (P1-3). Un champ syntaxiquement invalide n'est jamais signalé (il sera de toute façon rejeté
- * par validateCard à la soumission).
- */
-export function cardQuietWindowFields(
-  card: CardTimeFields,
-  timingMode: BulkTimingMode,
-  timezone: string
-): TimedField[] {
-  return relevantTimeFields(card, timingMode).filter(({ value }) => {
-    const date = localToDate(value, timezone);
-    return date !== null && isInQuietWindow(date, timezone);
-  });
 }
