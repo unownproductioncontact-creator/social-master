@@ -76,6 +76,15 @@ describe("panneau de programmation", () => {
     expect(panel("FAILED", [target({ errorCode: "autre" })])).not.toContain("Publier quand même");
   });
 
+  it("programmé, avec un réseau peut-être déjà en ligne : annuler demande d'abord de vérifier", () => {
+    const confirmed = /aria-haspopup="dialog"[^>]*>Annuler la programmation/;
+    const waiting = target({ id: "t2", platform: "YOUTUBE", status: "PENDING", errorMessage: null });
+    expect(panel("SCHEDULED", [target({ errorCode: "check_before_retry" }), waiting])).toMatch(confirmed);
+    const plain = panel("SCHEDULED", [waiting]);
+    expect(plain).toContain("Annuler la programmation");
+    expect(plain).not.toMatch(confirmed);
+  });
+
   it("compte à reconnecter : signalé tant que la cible n'est pas partie", () => {
     const accountWarning = "Compte à reconnecter";
     expect(panel("SCHEDULED", [target({ status: "PENDING", accountWarning })])).toContain(accountWarning);
@@ -107,21 +116,30 @@ describe("tableau de bord", () => {
   });
 });
 
-it("publication en masse : chaque case nomme le compte utilisé et signale celui à reconnecter", () => {
-  const html = renderToStaticMarkup(
+const bulkCard = (platforms: { tiktok: boolean; instagram: boolean; youtube: boolean }) =>
+  renderToStaticMarkup(
     createElement(BulkCard, {
       card: {
         key: "c1", bulkKey: "carte-0001", mediaAssetId: "m1", name: "v.mp4", url: "/v.mp4", thumbnailUrl: null, isVideo: true,
-        caption: "", hashtagsText: "", platforms: { tiktok: true, instagram: true, youtube: false },
+        caption: "", hashtagsText: "", platforms,
         dateTime: "2026-12-24T23:30", tiktokTime: "", instagramTime: "", youtubeTime: "", timeTouched: false, result: { status: "idle" as const },
       },
       index: 0, timingMode: "offset" as const, disabled: false, timezone: TZ, onChange: vi.fn(), onRemove: vi.fn(),
       accounts: { tiktok: { name: "@chaine_tt", warning: null }, instagram: { name: "@chaine_ig", warning: "x" } },
     })
   );
+
+it("publication en masse : chaque case nomme le compte utilisé et signale celui à reconnecter", () => {
+  const html = bulkCard({ tiktok: true, instagram: true, youtube: false });
   for (const text of ["@chaine_tt", "@chaine_ig", "(non connecté)"]) expect(html).toContain(text);
   expect(count(html, "à reconnecter")).toBe(1);
   expect(html).not.toContain("23 h"); // l'avertissement de nuit n'existe plus
+});
+
+it("publication en masse : un réseau coché dont le compte n'est plus connecté peut être décoché", () => {
+  const disabledBoxes = (html: string) => count(html, 'aria-disabled="true"');
+  expect(disabledBoxes(bulkCard({ tiktok: true, instagram: true, youtube: false }))).toBe(1);
+  expect(disabledBoxes(bulkCard({ tiktok: true, instagram: true, youtube: true }))).toBe(0);
 });
 
 it("erreur de page : un message simple et « Réessayer »", () => {

@@ -13,6 +13,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { noAnswerMessage } from "@/lib/action-error";
 import { cn } from "@/lib/utils";
 
 type ActionResult = { error?: string } | void;
@@ -54,13 +55,13 @@ export function ConfirmDeleteButton({
 
   function handleConfirm() {
     startTransition(async () => {
-      const result = await onConfirm();
-      if (result && "error" in result && result.error) {
-        toast.error(result.error);
-        setOpen(false);
-        return;
+      try {
+        const result = await onConfirm();
+        if (result && "error" in result && result.error) toast.error(result.error);
+        else if (successMessage) toast.success(successMessage);
+      } catch (err) {
+        toast.error(noAnswerMessage(err, "Rechargez la page pour voir si c’est fait."));
       }
-      if (successMessage) toast.success(successMessage);
       setOpen(false);
     });
   }

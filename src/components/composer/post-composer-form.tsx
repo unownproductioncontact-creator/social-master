@@ -103,7 +103,7 @@ export function PostComposerForm({
   timezone,
   initialPost,
   initialScheduleLocal,
-  servedPlatforms,
+  lockedAccounts = [],
 }: {
   mediaOptions: MediaOption[];
   /** Comptes connectés, regroupés par chaîne (§44) : une case par compte, jamais un réseau sans nom. */
@@ -134,16 +134,14 @@ export function PostComposerForm({
   };
   /** Valeur par défaut du champ de programmation (datetime-local, heure locale). Nouveau post seulement. */
   initialScheduleLocal?: string;
-  /** Plateformes déjà servies (cible PUBLISHED/SENT_TO_INBOX) : case cochée-verrouillée, jamais republiée. */
-  servedPlatforms?: string[];
+  /** Comptes qui ont déjà reçu ce post (publié, en cours d'envoi, programmé chez YouTube) : case verrouillée. */
+  lockedAccounts?: { accountId: string; status: string }[];
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const isEditingExisting = Boolean(initialPost?.id);
   // Un nouveau post enregistré garde son identifiant : un 2e clic complète ce brouillon, sans en créer un autre.
   const postIdRef = useRef(initialPost?.id);
-  const isServed = (platform: AccountPlatform) => servedPlatforms?.includes(platform) ?? false;
-  const servedInstagram = isServed("INSTAGRAM");
 
   const [caption, setCaption] = useState(initialPost?.caption ?? "");
   const [hashtagsText, setHashtagsText] = useState((initialPost?.hashtags ?? []).join(" "));
@@ -193,32 +191,29 @@ export function PostComposerForm({
         )
       : null;
 
-  // Valeurs effectives des cases (P1-2) : un réseau déjà servi reste coché ; un réseau ne peut pas rester
-  // coché sur une combinaison de médias qu'il refuse (sinon l'enregistrement échouerait).
+  // Valeurs effectives des cases (P1-2) : un réseau ne peut pas rester coché sur une combinaison de médias
+  // qu'il refuse (sinon l'enregistrement échouerait). Un compte déjà servi n'est jamais renvoyé au serveur.
   const mediaAccepted: Record<AccountPlatform, boolean> = {
     INSTAGRAM: true,
     TIKTOK: tiktokContentType !== null,
     YOUTUBE: youtubeContentType !== null, // Short : exactement 1 vidéo
     FACEBOOK: facebookContentType !== null,
   };
-  const isTargeted = (platform: AccountPlatform) =>
-    isServed(platform) || (Boolean(destinations[platform]) && mediaAccepted[platform]);
+  const isTargeted = (platform: AccountPlatform) => Boolean(destinations[platform]) && mediaAccepted[platform];
   const tiktokChecked = isTargeted("TIKTOK");
   const youtubeChecked = isTargeted("YOUTUBE");
-  const youtubeTitleVisible = youtubeChecked && !isServed("YOUTUBE") && mediaAccepted.YOUTUBE;
   const accounts = channels.flatMap((c) => c.accounts);
-  /** Ce qui partira vraiment : réseaux cochés, pas encore servis, avec leur compte. */
-  const outgoing = ACCOUNT_PLATFORMS.filter((p) => isTargeted(p) && !isServed(p)).map((platform) => ({
+  /** Ce qui partira vraiment : réseaux cochés, avec leur compte. */
+  const outgoing = ACCOUNT_PLATFORMS.filter(isTargeted).map((platform) => ({
     platform,
     account: accounts.find((a) => a.id === destinations[platform])?.name ?? null,
   }));
   // Collaborateurs Instagram (§28) : Post/Reel/Carrousel seulement (pas de Story), tant que pas publié.
-  const igCollaboratorsVisible =
-    targetInstagram && !servedInstagram && igContentType !== null && igContentType !== "STORY";
+  const igCollaboratorsVisible = targetInstagram && igContentType !== null && igContentType !== "STORY";
   const parsedCollaborators = useMemo(() => parseInstagramCollaborators(collaboratorsText), [collaboratorsText]);
   const collaboratorsError = igCollaboratorsVisible ? validateInstagramCollaborators(parsedCollaborators) : null;
   // Réel d'essai (§34) : Reel uniquement, tant que pas publié ; jamais avec des collaborateurs.
-  const igTrialVisible = targetInstagram && !servedInstagram && igContentType === "REEL";
+  const igTrialVisible = targetInstagram && igContentType === "REEL";
   const igTrial: InstagramTrialStrategy | null =
     igTrialVisible && (trialChoice === "MANUAL" || trialChoice === "SS_PERFORMANCE") ? trialChoice : null;
   const trialError =
@@ -285,7 +280,7 @@ export function PostComposerForm({
     targetFacebook: isTargeted("FACEBOOK"),
     // Titre envoyé UNIQUEMENT s'il est saisi (trim) et pertinent (case cochée/actionnable) : sinon le
     // worker reconstruit le repli (1re ligne de légende via youtubeTitleFallback), jamais stocké vide.
-    youtubeTitle: youtubeTitleVisible && youtubeTitle.trim() ? youtubeTitle.trim() : undefined,
+    youtubeTitle: youtubeChecked && youtubeTitle.trim() ? youtubeTitle.trim() : undefined,
     instagramCoverTimeMs: igContentType === "REEL" ? coverTimeMs : null,
     instagramCollaborators: igCollaboratorsVisible ? parsedCollaborators : undefined,
     instagramTrial: igTrial,
@@ -295,7 +290,9 @@ export function PostComposerForm({
     ),
   };
   // Dernière version enregistrée, comparée à l'écran : dit s'il reste des modifications à enregistrer.
-  const currentVersion = JSON.stringify(payload);
+  // Les comptes verrouillés en font partie : une vidéo annulée chez YouTube pendant que l'écran est ouvert
+  // redevient « à publier » en base alors que sa case est décochée ici ; il faut donc enregistrer d'abord.
+  const currentVersion = JSON.stringify([payload, lockedAccounts.map((l) => l.accountId)]);
   const [savedVersion, setSavedVersion] = useState(currentVersion);
   const isModified = currentVersion !== savedVersion;
 
@@ -345,7 +342,13 @@ export function PostComposerForm({
             `${mode === "now" ? "La publication" : "La programmation"} a échoué : ${result.error} Votre brouillon est enregistré.`
           );
         } else if (mode === "draft") {
-          toast.success("Brouillon enregistré.");
+          // Rien de coché sur un post déjà publié en partie : le serveur retire ce qui restait et ne touche
+          // pas à ce qui est en ligne (saveDraftForUser). « Brouillon enregistré » serait faux.
+          toast.success(
+            outgoing.length === 0
+              ? "Plus rien à publier : ce qui restait est retiré. Ce qui est déjà en ligne ne change pas."
+              : "Brouillon enregistré."
+          );
         } else if (mode === "now") {
           toast.success("Publication lancée — elle part maintenant.");
         } else {
@@ -404,8 +407,9 @@ export function PostComposerForm({
   /** Une case par COMPTE : réseau et nom du compte toujours lisibles ensemble. */
   function accountRow(account: ChannelAccount) {
     const { platform } = account;
-    const served = isServed(platform);
-    const checked = isTargeted(platform) && destinations[platform] === account.id;
+    const lockedStatus = lockedAccounts.find((l) => l.accountId === account.id)?.status;
+    const served = lockedStatus !== undefined;
+    const checked = served || (isTargeted(platform) && destinations[platform] === account.id);
     return (
       <div key={account.id} className="space-y-1.5">
         <div className="flex items-start gap-2">
@@ -426,11 +430,15 @@ export function PostComposerForm({
           </Label>
         </div>
         {account.warning && !served && <AccountWarningNote message={account.warning} className="ml-6" />}
-        {checked && served && (
+        {served && (
           <p className="ml-6 text-[11.5px] text-muted-foreground">
-            {platform === "TIKTOK"
-              ? "Déjà envoyé en brouillon TikTok."
-              : `Déjà publié sur ${platformName(platform)} — ne sera pas republié.`}
+            {lockedStatus === "PROCESSING"
+              ? `Envoi en cours vers ${platformName(platform)}.`
+              : lockedStatus === "PLATFORM_SCHEDULED"
+                ? "Déjà programmé chez YouTube, qui le publiera à l’heure prévue."
+                : platform === "TIKTOK"
+                  ? "Déjà envoyé en brouillon TikTok."
+                  : `Déjà publié sur ${platformName(platform)} — ne sera pas republié.`}
           </p>
         )}
         {checked && platform === "INSTAGRAM" && !served && selectedMedia.length === 1 && (
@@ -631,7 +639,7 @@ export function PostComposerForm({
           )}
         </div>
 
-        {targetInstagram && !servedInstagram && igContentType === "REEL" && selectedMedia[0]?.isVideo && (
+        {targetInstagram && igContentType === "REEL" && selectedMedia[0]?.isVideo && (
           <CoverFramePicker
             key={selectedMedia[0].id}
             videoUrl={selectedMedia[0].url}
@@ -695,7 +703,7 @@ export function PostComposerForm({
           </div>
         )}
 
-        {youtubeTitleVisible && (
+        {youtubeChecked && (
           <div className="space-y-1.5 rounded-lg border border-border p-3">
             <div className="flex items-center justify-between">
               <Label htmlFor="youtube-title" className="text-xs font-semibold">
@@ -746,7 +754,7 @@ export function PostComposerForm({
           <p className="text-[11.5px] text-muted-foreground">
             Sans date : enregistrez un simple brouillon, vous le programmerez plus tard.
           </p>
-          {tiktokChecked && !isServed("TIKTOK") && (
+          {tiktokChecked && (
             <p className="text-[11.5px] text-muted-foreground">
               {tiktokDraftTiming === "now" ? (
                 <>

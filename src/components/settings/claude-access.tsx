@@ -4,6 +4,7 @@ import { useTransition } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { revokeClaudeAccess } from "@/lib/actions/mcp-oauth";
+import { noAnswerMessage } from "@/lib/action-error";
 
 export type ClaudeGrant = { id: string; clientName: string; createdAt: string; lastUsedAt: string | null };
 
@@ -13,9 +14,13 @@ export function ClaudeAccess({ grants, connectorUrl }: { grants: ClaudeGrant[]; 
 
   function revoke(id: string) {
     startTransition(async () => {
-      const result = await revokeClaudeAccess(id);
-      if (result.error) toast.error(result.error);
-      else toast.success("Accès révoqué.");
+      try {
+        const result = await revokeClaudeAccess(id);
+        if (result.error) toast.error(result.error);
+        else toast.success("Accès révoqué.");
+      } catch (err) {
+        toast.error(noAnswerMessage(err, "Rechargez la page pour voir si c’est fait."));
+      }
     });
   }
 

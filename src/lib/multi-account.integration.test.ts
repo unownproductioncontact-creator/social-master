@@ -15,7 +15,7 @@ vi.mock("@/worker/boss", () => ({
 }));
 
 const { db } = await import("@/lib/db");
-const { saveDraftForUser, schedulePostForUser } = await import("@/lib/post-service");
+const { saveDraftForUser, schedulePostForUser, reschedulePostForUser } = await import("@/lib/post-service");
 const { scheduleManyPosts } = await import("@/lib/bulk-scheduler");
 const { getInstagramStatsForUser } = await import("@/lib/instagram-stats-service");
 const { formatInTimeZone } = await import("date-fns-tz");
@@ -133,7 +133,14 @@ describe("plafond TikTok compté par compte", () => {
     );
     const onClips = await saveDraftForUser(userId, shortPost({ targetYoutube: false, caption: "Clip", accountRef: "clips" }));
     created.push(onClips.postId!);
+    // Déjà déposé sur le compte principal, plein lui aussi : ne compte pas pour déplacer celui du compte clips.
+    await db.postTarget.create({
+      data: { postId: onClips.postId!, platform: "TIKTOK", contentType: "TIKTOK_VIDEO", publishMode: "TIKTOK_DRAFT", socialAccountId: ids.ttMain, status: "SENT_TO_INBOX" },
+    });
+    // Réenregistré : la cible du compte clips, recréée, est lue après celle déjà déposée.
+    await saveDraftForUser(userId, shortPost({ postId: onClips.postId, targetYoutube: false, caption: "Clip", accountRef: "clips" }));
     expect(await schedulePostForUser(userId, onClips.postId!, local(new Date(at.getTime() + 10 * 60_000)), "Europe/Paris")).toEqual({});
+    expect(await reschedulePostForUser(userId, onClips.postId!, local(new Date(at.getTime() + 20 * 60_000)), "Europe/Paris")).toEqual({});
     await db.post.deleteMany({ where: { id: { in: created } } });
   });
 });

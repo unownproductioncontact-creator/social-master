@@ -48,7 +48,7 @@ import {
 const SERVED_STATUSES: PostTargetStatus[] = ["PUBLISHED", "SENT_TO_INBOX"];
 /** Cibles qu'un enregistrement de brouillon ne supprime ni ne recrée : terminées, en cours d'envoi, ou déjà
  * chez YouTube avec une date (la vidéo sortira quoi qu'il arrive en base). */
-const LOCKED_STATUSES: PostTargetStatus[] = [...SERVED_STATUSES, "PROCESSING", "PLATFORM_SCHEDULED"];
+export const LOCKED_STATUSES: PostTargetStatus[] = [...SERVED_STATUSES, "PROCESSING", "PLATFORM_SCHEDULED"];
 
 export function sendingInProgressMessage(platform: string): string {
   return `Envoi en cours vers ${platformName(platform)} : réessayez dans quelques minutes.`;

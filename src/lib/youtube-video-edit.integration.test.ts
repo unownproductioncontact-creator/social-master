@@ -219,6 +219,15 @@ describe("modifier une vidéo publiée", () => {
     expect(result.video?.title).toBe("Nouveau titre");
   });
 
+  it("post à deux chaînes, une seule en ligne : c'est la vidéo en ligne qui est modifiée", async () => {
+    const { postId } = await seed({ status: "PENDING" });
+    await db.postTarget.create({
+      data: { postId, socialAccountId: youtubeAccountId, platform: "YOUTUBE", contentType: "YOUTUBE_SHORT", status: "PUBLISHED", platformPostId: "vid_pub_003" },
+    });
+    vi.mocked(fetchYouTubeVideoDetails).mockResolvedValue(details({ id: "vid_pub_003" }));
+    expect(await getYouTubeVideoForUser(userId, { postId })).toMatchObject({ video: { id: "vid_pub_003" }, targetStatus: "PUBLISHED" });
+  });
+
   it("vidéo hors Social Master, par lien : modifiée, journal au nom de la vidéo", async () => {
     vi.mocked(fetchYouTubeVideoDetails).mockResolvedValue(details({ id: "extVideo123" }));
     vi.mocked(updateYouTubeVideo).mockImplementation(async (_t, _p, body) => body);

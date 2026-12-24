@@ -79,7 +79,9 @@ async function resolveVideo(userId: string, ref: VideoRef): Promise<{ error: str
       include: { postTargets: { where: { platform: "YOUTUBE" }, include: { socialAccount: true } } },
     });
     if (!post) return { error: "Post introuvable." };
-    const target = post.postTargets[0];
+    // Deux chaînes possibles sur un post : celle dont la vidéo est en ligne, pas celle qui attend encore.
+    const target =
+      post.postTargets.find((t) => t.platformPostId && (!fromLink || t.platformPostId === fromLink)) ?? post.postTargets[0];
     if (!target) return { error: "Ce post n'a pas de cible YouTube." };
     if (!target.platformPostId) {
       return {

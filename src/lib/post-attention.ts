@@ -22,6 +22,11 @@ const LATE_CODE = "late_not_published";
 /** « stuck_processing » : même situation, sous l'ancien nom encore présent en base. */
 const CHECK_FIRST_CODES = ["check_before_retry", "stuck_processing"];
 
+/** Un réseau a été interrompu en route : peut-être déjà en ligne, à vérifier avant tout nouvel envoi. */
+export function mustCheckOnline(targets: readonly { status: string; errorCode: string | null }[]): boolean {
+  return targets.some((t) => t.status === "FAILED" && CHECK_FIRST_CODES.includes(t.errorCode ?? ""));
+}
+
 /**
  * Relance proposée d'un clic sur un post en échec : « late » = jamais parti, sans risque ; « check » =
  * interrompu en route, donc peut-être déjà en ligne (confirmation demandée). null = pas de relance : autre
@@ -29,9 +34,8 @@ const CHECK_FIRST_CODES = ["check_before_retry", "stuck_processing"];
  */
 export function retryKind(targets: readonly { status: string; errorCode: string | null }[]): "late" | "check" | null {
   if (targets.some((t) => isWaiting(t.status))) return null;
-  const codes = targets.filter((t) => t.status === "FAILED").map((t) => t.errorCode ?? "");
-  if (codes.some((c) => CHECK_FIRST_CODES.includes(c))) return "check";
-  return codes.includes(LATE_CODE) ? "late" : null;
+  if (mustCheckOnline(targets)) return "check";
+  return targets.some((t) => t.status === "FAILED" && t.errorCode === LATE_CODE) ? "late" : null;
 }
 
 // Brouillon TikTok terminé : TikTok ne prévient pas quand l'utilisateur publie depuis l'app, c'est lui qui

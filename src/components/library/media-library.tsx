@@ -19,6 +19,7 @@ import {
 import { MediaUploader } from "@/components/library/media-uploader";
 import { MediaCard, type MediaCardData } from "@/components/library/media-card";
 import { deleteMediaAssets } from "@/lib/actions/media";
+import { noAnswerMessage } from "@/lib/action-error";
 
 /**
  * Médiathèque interactive (constat P3-1a/P3-1b) : enveloppe la grille des médias pour gérer le mode
@@ -119,18 +120,22 @@ function BulkDeleteButton({ ids, onDone }: { ids: string[]; onDone: () => void }
 
   function handleConfirm() {
     startTransition(async () => {
-      const result = await deleteMediaAssets(ids);
-      if (result.deleted > 0) {
-        toast.success(
-          `${result.deleted} média${result.deleted > 1 ? "s" : ""} supprimé${result.deleted > 1 ? "s" : ""}.`
-        );
-      }
-      if (result.errors.length > 0) {
-        toast.error(
-          result.errors.length === 1
-            ? result.errors[0]
-            : `${result.errors.length} média(s) n’ont pas pu être supprimés.`
-        );
+      try {
+        const result = await deleteMediaAssets(ids);
+        if (result.deleted > 0) {
+          toast.success(
+            `${result.deleted} média${result.deleted > 1 ? "s" : ""} supprimé${result.deleted > 1 ? "s" : ""}.`
+          );
+        }
+        if (result.errors.length > 0) {
+          toast.error(
+            result.errors.length === 1
+              ? result.errors[0]
+              : `${result.errors.length} média(s) n’ont pas pu être supprimés.`
+          );
+        }
+      } catch (err) {
+        toast.error(noAnswerMessage(err, "Rechargez la page pour voir ce qui a été supprimé."));
       }
       setOpen(false);
       onDone();
