@@ -8,6 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { changePassword, signOutEverywhere, type AccountActionResult } from "@/lib/actions/account";
+import { noAnswerMessage } from "@/lib/action-error";
 
 const FIELDS = [
   { id: "current-password", label: "Mot de passe actuel", autoComplete: "current-password" },
@@ -22,16 +23,20 @@ export function PasswordCard() {
   const [values, setValues] = useState(EMPTY);
   const [revokeClaude, setRevokeClaude] = useState(false);
 
-  function run(action: () => Promise<AccountActionResult>, success: string) {
+  function run(action: () => Promise<AccountActionResult>, success: string, noAnswerAdvice: string) {
     startTransition(async () => {
-      const result = await action();
-      if (result.error) {
-        toast.error(result.error);
-        return;
+      try {
+        const result = await action();
+        if (result.error) {
+          toast.error(result.error);
+          return;
+        }
+        setValues(EMPTY);
+        setRevokeClaude(false);
+        toast.success(success);
+      } catch (err) {
+        toast.error(noAnswerMessage(err, noAnswerAdvice));
       }
-      setValues(EMPTY);
-      setRevokeClaude(false);
-      toast.success(success);
     });
   }
 
@@ -49,7 +54,9 @@ export function PasswordCard() {
           newPassword: values["new-password"],
           revokeClaude,
         }),
-      "Mot de passe changé. Vos autres appareils sont déconnectés."
+      "Mot de passe changé. Vos autres appareils sont déconnectés.",
+      // La réponse perdue peut cacher un changement réussi : l'ancien mot de passe ne marcherait plus.
+      "Votre mot de passe a peut-être changé : essayez d’abord le nouveau si l’app vous le demande."
     );
   }
 
@@ -98,7 +105,11 @@ export function PasswordCard() {
               variant="outline"
               disabled={isPending}
               onClick={() =>
-                run(() => signOutEverywhere({ revokeClaude }), "Vos autres appareils sont déconnectés. Celui-ci reste connecté.")
+                run(
+                  () => signOutEverywhere({ revokeClaude }),
+                  "Vos autres appareils sont déconnectés. Celui-ci reste connecté.",
+                  "Réessayez."
+                )
               }
             >
               Déconnecter partout

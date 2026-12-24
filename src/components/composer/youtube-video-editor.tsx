@@ -23,6 +23,7 @@ import {
   YOUTUBE_DESCRIPTION_MAX_BYTES,
   YOUTUBE_TAGS_MAX_LENGTH,
 } from "@/lib/youtube-video-edit";
+import { noAnswerMessage } from "@/lib/action-error";
 import { cn } from "@/lib/utils";
 
 const PRIVACY_OPTIONS = (["public", "unlisted", "private"] as const).map((value) => ({
@@ -56,16 +57,20 @@ export function YouTubeVideoEditor({ postId, timezone }: { postId: string; timez
   function open() {
     setLoadError(null);
     startTransition(async () => {
-      const result = await loadYouTubeVideoAction(postId);
-      if (result.error || !result.video) {
-        setLoadError(result.error ?? "Lecture de la vidéo impossible.");
-        return;
+      try {
+        const result = await loadYouTubeVideoAction(postId);
+        if (result.error || !result.video) {
+          setLoadError(result.error ?? "Lecture de la vidéo impossible.");
+          return;
+        }
+        setVideo(result.video);
+        setTitle(result.video.title);
+        setDescription(result.video.description);
+        setTagsText(result.video.tags.join(", "));
+        setPrivacy(result.video.privacy);
+      } catch (err) {
+        setLoadError(noAnswerMessage(err, "Réessayez."));
       }
-      setVideo(result.video);
-      setTitle(result.video.title);
-      setDescription(result.video.description);
-      setTagsText(result.video.tags.join(", "));
-      setPrivacy(result.video.privacy);
     });
   }
 
@@ -117,22 +122,26 @@ export function YouTubeVideoEditor({ postId, timezone }: { postId: string; timez
   function save() {
     if (!video) return;
     startTransition(async () => {
-      const result = await updateYouTubeVideoAction({
-        postId,
-        ...(changed.title ? { title } : {}),
-        ...(changed.description ? { description } : {}),
-        ...(changed.tags ? { tags } : {}),
-        ...(changed.privacy && privacy !== "unknown" ? { privacy } : {}),
-      });
-      if (result.error) {
-        toast.error(result.error);
-        return;
+      try {
+        const result = await updateYouTubeVideoAction({
+          postId,
+          ...(changed.title ? { title } : {}),
+          ...(changed.description ? { description } : {}),
+          ...(changed.tags ? { tags } : {}),
+          ...(changed.privacy && privacy !== "unknown" ? { privacy } : {}),
+        });
+        if (result.error) {
+          toast.error(result.error);
+          return;
+        }
+        toast.success(result.changed?.length ? "Vidéo modifiée sur YouTube." : "Rien n’a changé.", {
+          description: result.notes?.join(" "),
+        });
+        setVideo(null);
+        router.refresh();
+      } catch (err) {
+        toast.error(noAnswerMessage(err, "Regardez la vidéo sur YouTube avant de recommencer."));
       }
-      toast.success(result.changed?.length ? "Vidéo modifiée sur YouTube." : "Rien n’a changé.", {
-        description: result.notes?.join(" "),
-      });
-      setVideo(null);
-      router.refresh();
     });
   }
 

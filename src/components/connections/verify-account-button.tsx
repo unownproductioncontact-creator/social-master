@@ -4,6 +4,7 @@ import { useTransition } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { verifySocialAccount } from "@/lib/actions/social-accounts";
+import { noAnswerMessage } from "@/lib/action-error";
 
 /** « Vérifier » : dit si le compte répond, et sinon pourquoi (compte refusé, ou réseau en panne). */
 export function VerifyAccountButton({ accountId }: { accountId: string }) {
@@ -11,9 +12,13 @@ export function VerifyAccountButton({ accountId }: { accountId: string }) {
 
   function handleClick() {
     startTransition(async () => {
-      const { ok, message } = await verifySocialAccount(accountId);
-      if (ok) toast.success(message);
-      else toast.error(message);
+      try {
+        const { ok, message } = await verifySocialAccount(accountId);
+        if (ok) toast.success(message);
+        else toast.error(message);
+      } catch (err) {
+        toast.error(noAnswerMessage(err, "Réessayez."));
+      }
     });
   }
 

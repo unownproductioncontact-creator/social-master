@@ -354,7 +354,8 @@ export async function reschedulePost(
     return { error: "La date de programmation doit être au moins 1 minute dans le futur." };
   }
 
-  const tiktok = post.postTargets.find((t) => t.platform === "TIKTOK" && t.publishMode === "TIKTOK_DRAFT");
+  // Déjà déposé sur un autre compte TikTok : ce n'est pas son plafond qui compte.
+  const tiktok = post.postTargets.find((t) => t.platform === "TIKTOK" && t.publishMode === "TIKTOK_DRAFT" && !isServed(t));
   if (tiktok && targetTimes.TIKTOK) {
     const depositAt = tiktokDraftTimingFromOptions(tiktok.platformOptions) === "now" ? new Date() : targetTimes.TIKTOK;
     const capacity = await checkTikTokDraftCapacityAt({ socialAccountId: tiktok.socialAccountId }, depositAt, undefined, postId);

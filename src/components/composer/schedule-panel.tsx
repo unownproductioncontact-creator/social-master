@@ -14,7 +14,7 @@ import { PlatformChip, platformLabel } from "@/components/ui/platform-chip";
 import { unschedulePostAction, reschedulePostAction } from "@/lib/actions/posts";
 import { AccountWarningNote } from "@/components/composer/account-warning-note";
 import { ALREADY_ONLINE_QUESTION, RetryPost } from "@/components/composer/retry-post";
-import { isWaiting, retryKind } from "@/lib/post-attention";
+import { isWaiting, mustCheckOnline, retryKind } from "@/lib/post-attention";
 import { noAnswerMessage } from "@/lib/action-error";
 
 type TargetStatus = {
@@ -158,19 +158,49 @@ export function SchedulePanel({
   }
 
   if (postStatus === "DRAFT") {
-    const servedTargets = targets.filter((t) => t.status === "PUBLISHED" || t.status === "SENT_TO_INBOX");
+    const servedTargets = targets.filter((t) => t.status !== "PENDING" && t.status !== "FAILED");
     if (servedTargets.length === 0) return null;
     return (
       <Card className="gap-0 py-0">
         <h3 className="border-b border-border px-[15px] py-3 text-[13.5px] font-semibold">Déjà transmis</h3>
-        <CardContent className="py-3.5">
+        <CardContent className="space-y-3 py-3.5">
           <TargetList targets={servedTargets} scheduledAt={scheduledAt} timezone={timezone} />
+          {/* YouTube a refusé l'annulation quand le post est repassé en brouillon : la vidéo sortirait seule. */}
+          {servedTargets.some((t) => t.status === "PLATFORM_SCHEDULED") && (
+            <Button variant="outline" size="sm" onClick={handleUnschedule} disabled={isPending}>
+              Annuler la programmation
+            </Button>
+          )}
         </CardContent>
       </Card>
     );
   }
 
   const retry = retryKind(targets);
+
+  /** Repasse le post en brouillon. Cela efface le motif de l'échec : s'il est peut-être déjà en ligne, on demande avant. */
+  function unscheduleButton(label: string) {
+    return mustCheckOnline(targets) ? (
+      <ConfirmDeleteButton
+        onConfirm={async () => {
+          const result = await unschedulePostAction(postId);
+          if (!result.error) router.refresh();
+          return result;
+        }}
+        title={ALREADY_ONLINE_QUESTION}
+        description="Le post redevient un brouillon à corriger. S’il est déjà en ligne, le programmer de nouveau le publierait une deuxième fois."
+        triggerLabel={label}
+        confirmLabel="Oui, repasser en brouillon"
+        confirmVariant="default"
+        pendingLabel="Un instant…"
+        successMessage="Le post redevient un brouillon."
+      />
+    ) : (
+      <Button variant="ghost" size="sm" onClick={handleUnschedule} disabled={isPending} className="w-full sm:w-auto">
+        {label}
+      </Button>
+    );
+  }
 
   return (
     <Card className="gap-0 py-0">
@@ -212,9 +242,7 @@ export function SchedulePanel({
               <Button variant="outline" size="sm" onClick={handleOpenReschedule} disabled={isPending}>
                 Modifier l’horaire
               </Button>
-              <Button variant="ghost" size="sm" onClick={handleUnschedule} disabled={isPending}>
-                Annuler la programmation
-              </Button>
+              {unscheduleButton("Annuler la programmation")}
             </div>
           ))}
 
@@ -230,27 +258,7 @@ export function SchedulePanel({
                   .map((t) => ({ platform: t.platform, account: t.accountLabel ?? null }))}
               />
             )}
-            {retry === "check" ? (
-              // Repasser en brouillon efface le motif de l'échec : la question se pose donc ici aussi.
-              <ConfirmDeleteButton
-                onConfirm={async () => {
-                  const result = await unschedulePostAction(postId);
-                  if (!result.error) router.refresh();
-                  return result;
-                }}
-                title={ALREADY_ONLINE_QUESTION}
-                description="Le post redevient un brouillon à corriger. S’il est déjà en ligne, le programmer de nouveau le publierait une deuxième fois."
-                triggerLabel="Corriger (repasser en brouillon)"
-                confirmLabel="Oui, repasser en brouillon"
-                confirmVariant="default"
-                pendingLabel="Un instant…"
-                successMessage="Le post redevient un brouillon."
-              />
-            ) : (
-              <Button variant="ghost" size="sm" onClick={handleUnschedule} disabled={isPending} className="w-full sm:w-auto">
-                Corriger (repasser en brouillon)
-              </Button>
-            )}
+            {unscheduleButton("Corriger (repasser en brouillon)")}
             {postStatus === "PARTIALLY_PUBLISHED" && (
               <p className="text-xs text-muted-foreground">Les cibles déjà publiées seront conservées.</p>
             )}

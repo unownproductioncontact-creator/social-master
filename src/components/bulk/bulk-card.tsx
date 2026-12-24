@@ -302,7 +302,9 @@ export function BulkCard({
                       <Checkbox
                         id={`${network}-${card.key}`}
                         checked={card.platforms[network]}
-                        disabled={locked || !account || needsVideo}
+                        // Compte déconnecté depuis la saisie (lot repris du navigateur) : la case doit pouvoir
+                        // être décochée, sinon la carte échoue à chaque envoi.
+                        disabled={locked || needsVideo || (!account && !card.platforms[network])}
                         onCheckedChange={(checked) =>
                           onChange({ platforms: { ...card.platforms, [network]: checked === true } })
                         }

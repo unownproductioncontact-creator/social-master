@@ -8,6 +8,7 @@ import { PostComposerForm } from "@/components/composer/post-composer-form";
 import { SchedulePanel } from "@/components/composer/schedule-panel";
 import { YouTubeVideoEditor } from "@/components/composer/youtube-video-editor";
 import { deletePost } from "@/lib/actions/posts";
+import { LOCKED_STATUSES } from "@/lib/post-service";
 import { ConfirmDeleteButton } from "@/components/ui/confirm-delete-button";
 import { StatusBadge, postStatusTone, postStatusLabel } from "@/components/ui/status-badge";
 import { PageHeader } from "@/components/layout/page-header";
@@ -18,6 +19,7 @@ import { collaboratorsFromOptions } from "@/lib/instagram-collaborators";
 import { trialFromOptions } from "@/lib/instagram-trial";
 import { tiktokDraftTimingFromOptions } from "@/lib/tiktok-options";
 import { accountTagger, channelGroups } from "@/lib/account-view";
+import type { AccountPlatform } from "@/lib/social-accounts";
 import { accountWarning } from "@/lib/account-warning";
 import { isTikTokFinalized } from "@/lib/post-attention";
 import { TikTokDoneButton } from "@/components/dashboard/tiktok-done-button";
@@ -92,15 +94,10 @@ export default async function EditPostPage(props: PageProps<"/composer/[postId]"
   // Réel d'essai (§34) : rappelé en lecture seule, sinon rien ne le distingue d'un Reel classique.
   const igTrial = trialFromOptions(post.postTargets.find((t) => t.platform === "INSTAGRAM")?.platformOptions);
 
-  // Plateformes déjà servies (P1-2) : une cible PUBLISHED/SENT_TO_INBOX ne sera jamais republiée par le
-  // moteur (voir savePostDraft) — le formulaire l'indique en verrouillant la case correspondante.
-  const servedPlatforms = Array.from(
-    new Set(
-      post.postTargets
-        .filter((t) => t.status === "PUBLISHED" || t.status === "SENT_TO_INBOX")
-        .map((t) => t.platform)
-    )
-  );
+  // Le formulaire ne porte que sur ce qui RESTE à publier. Par compte et non par réseau : publié sur une
+  // chaîne et en attente sur l'autre, reprendre la cible publiée ferait retirer l'autre à l'enregistrement.
+  const openTargets = post.postTargets.filter((t) => !LOCKED_STATUSES.includes(t.status));
+  const openOptions = (platform: AccountPlatform) => openTargets.find((t) => t.platform === platform)?.platformOptions;
 
   return (
     <div className="space-y-6">
@@ -154,7 +151,9 @@ export default async function EditPostPage(props: PageProps<"/composer/[postId]"
           mediaOptions={mediaOptions}
           channels={channelGroups(accounts)}
           timezone={user?.timezone ?? "Europe/Paris"}
-          servedPlatforms={servedPlatforms}
+          lockedAccounts={post.postTargets
+            .filter((t) => LOCKED_STATUSES.includes(t.status))
+            .map((t) => ({ accountId: t.socialAccountId, status: t.status }))}
           initialPost={{
             id: post.id,
             caption: post.caption,
@@ -164,21 +163,13 @@ export default async function EditPostPage(props: PageProps<"/composer/[postId]"
               .sort((a, b) => a.position - b.position)
               .map((pm) => pm.mediaAssetId),
             // Compte de chaque cible (§44).
-            destinations: Object.fromEntries(post.postTargets.map((t) => [t.platform, t.socialAccountId])),
-            targetInstagramStory: post.postTargets.some((t) => t.platform === "INSTAGRAM" && t.contentType === "STORY"),
-            tiktokDraftTiming: tiktokDraftTimingFromOptions(
-              post.postTargets.find((t) => t.platform === "TIKTOK")?.platformOptions
-            ),
-            youtubeTitle:
-              (post.postTargets.find((t) => t.platform === "YOUTUBE")?.platformOptions as { title?: string } | null)
-                ?.title ?? undefined,
-            instagramCoverTimeMs:
-              (post.postTargets.find((t) => t.platform === "INSTAGRAM")?.platformOptions as { coverTimeMs?: number } | null)
-                ?.coverTimeMs ?? null,
-            instagramCollaborators: collaboratorsFromOptions(
-              post.postTargets.find((t) => t.platform === "INSTAGRAM")?.platformOptions
-            ),
-            instagramTrial: igTrial,
+            destinations: Object.fromEntries(openTargets.map((t) => [t.platform, t.socialAccountId])),
+            targetInstagramStory: openTargets.some((t) => t.platform === "INSTAGRAM" && t.contentType === "STORY"),
+            tiktokDraftTiming: tiktokDraftTimingFromOptions(openOptions("TIKTOK")),
+            youtubeTitle: (openOptions("YOUTUBE") as { title?: string } | null)?.title ?? undefined,
+            instagramCoverTimeMs: (openOptions("INSTAGRAM") as { coverTimeMs?: number } | null)?.coverTimeMs ?? null,
+            instagramCollaborators: collaboratorsFromOptions(openOptions("INSTAGRAM")),
+            instagramTrial: trialFromOptions(openOptions("INSTAGRAM")),
           }}
         />
       ) : (

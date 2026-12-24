@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { updateMediaRetention } from "@/lib/actions/settings";
+import { noAnswerMessage } from "@/lib/action-error";
 
 const OPTIONS = [
   { value: "never", label: "Jamais" },
@@ -37,12 +38,13 @@ export function MediaRetentionForm({ mediaRetentionDays }: { mediaRetentionDays:
 
   function handleSave() {
     startTransition(async () => {
-      const result = await updateMediaRetention({ mediaRetentionDays: toRetentionDays(value) });
-      if (result.error) {
-        toast.error(result.error);
-        return;
+      try {
+        const result = await updateMediaRetention({ mediaRetentionDays: toRetentionDays(value) });
+        if (result.error) toast.error(result.error);
+        else toast.success("Préférence de rétention enregistrée.");
+      } catch (err) {
+        toast.error(noAnswerMessage(err, "Réessayez."));
       }
-      toast.success("Préférence de rétention enregistrée.");
     });
   }
 

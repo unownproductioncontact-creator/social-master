@@ -37,10 +37,11 @@ function messageOf(err: unknown, fallback: string): string {
 
 export async function deletePost(postId: string): Promise<ScheduleResult> {
   const session = await verifySession();
-  const post = await db.post.findUnique({ where: { id: postId } });
+  const post = await db.post.findUnique({ where: { id: postId }, include: { postTargets: { select: { status: true } } } });
   if (!post || post.userId !== session.userId) return { error: "Post introuvable (déjà supprimé ?)." };
 
-  if (post.status !== "DRAFT") {
+  // Un brouillon peut encore avoir une vidéo programmée chez YouTube (annulation refusée là-bas).
+  if (post.status !== "DRAFT" || post.postTargets.some((t) => t.status === "PLATFORM_SCHEDULED")) {
     try {
       await unschedulePost(postId);
     } catch (err) {

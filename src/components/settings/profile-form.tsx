@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { updateProfile } from "@/lib/actions/settings";
+import { noAnswerMessage } from "@/lib/action-error";
 
 const TIMEZONES = ["Europe/Paris", "Europe/London", "America/New_York", "America/Los_Angeles", "Asia/Tokyo"];
 
@@ -17,12 +18,13 @@ export function ProfileForm({ name, email, timezone }: { name: string | null; em
 
   function handleSave() {
     startTransition(async () => {
-      const result = await updateProfile({ name: nameValue, timezone: timezoneValue });
-      if (result.error) {
-        toast.error(result.error);
-        return;
+      try {
+        const result = await updateProfile({ name: nameValue, timezone: timezoneValue });
+        if (result.error) toast.error(result.error);
+        else toast.success("Profil mis à jour.");
+      } catch (err) {
+        toast.error(noAnswerMessage(err, "Réessayez."));
       }
-      toast.success("Profil mis à jour.");
     });
   }
 

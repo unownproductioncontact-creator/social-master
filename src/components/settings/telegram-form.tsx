@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { sendTelegramTest, updateTelegramChat } from "@/lib/actions/settings";
+import { noAnswerMessage } from "@/lib/action-error";
 
 export function TelegramForm({ chatId, canTest }: { chatId: string | null; canTest: boolean }) {
   const [isPending, startTransition] = useTransition();
@@ -13,9 +14,13 @@ export function TelegramForm({ chatId, canTest }: { chatId: string | null; canTe
 
   function run(action: () => Promise<{ error?: string }>, success: string) {
     startTransition(async () => {
-      const { error } = await action();
-      if (error) toast.error(error);
-      else toast.success(success);
+      try {
+        const { error } = await action();
+        if (error) toast.error(error);
+        else toast.success(success);
+      } catch (err) {
+        toast.error(noAnswerMessage(err, "Réessayez."));
+      }
     });
   }
 
