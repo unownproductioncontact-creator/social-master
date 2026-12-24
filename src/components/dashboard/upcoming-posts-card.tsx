@@ -22,6 +22,8 @@ export type UpcomingPost = {
   id: string;
   caption: string;
   status: string;
+  /** Heure dépassée et toujours rien de publié (isTargetLate). */
+  late: boolean;
   /** Clé de miniature réelle du premier média (thumbnailKey pour une vidéo, storageKey pour une image). */
   thumbnailKey: string | null;
   targets: UpcomingTarget[];
@@ -61,7 +63,7 @@ function targetChip(target: UpcomingTarget, now: Date, timezone: string) {
   if (!target.scheduledAt) {
     return <PlatformChip key={target.id} platform={target.platform} account={target.accountLabel} />;
   }
-  // « hier, HH:mm » si la publication a eu lieu la veille (jour calendaire du user), sinon HH:mm.
+  // « hier, HH:mm » si l'horaire était la veille (jour calendaire du user), sinon HH:mm.
   const dayKey = (d: Date) => formatInTimeZone(d, timezone, "yyyy-MM-dd");
   const yesterday = new Date(now.getTime() - 24 * 3600 * 1000);
   const time = formatInTimeZone(target.scheduledAt, timezone, "HH:mm");
@@ -72,9 +74,9 @@ function targetChip(target: UpcomingTarget, now: Date, timezone: string) {
 
 /**
  * Carte « Prochaines publications » (colonne gauche de la maquette) : liste dense des ~6 prochains
- * posts PROGRAMMÉS À VENIR uniquement (P2-2) — jamais de post passé (publié/échoué/brouillon) mélangé
- * dedans, pour ne pas faire passer un échec d'hier pour une publication à venir. Ces posts vivent
- * désormais dans la carte « À traiter » (NeedsAttentionCard). Chaque ligne est cliquable → /composer/{postId}.
+ * posts qui ont encore quelque chose à envoyer (P2-2), retards compris (« En retard ») — jamais de post
+ * publié/échoué/brouillon mélangé dedans : les échecs vivent dans « À vérifier » (NeedsAttentionCard).
+ * Chaque ligne est cliquable → /composer/{postId}.
  */
 export function UpcomingPostsCard({
   posts,
@@ -121,8 +123,8 @@ export function UpcomingPostsCard({
                   {post.targets.map((target) => targetChip(target, now, timezone))}
                 </div>
               </div>
-              <StatusBadge tone={postStatusTone(post.status)}>
-                {postStatusLabel(post.status)}
+              <StatusBadge tone={post.late ? "err" : postStatusTone(post.status)}>
+                {post.late ? "En retard" : postStatusLabel(post.status)}
               </StatusBadge>
             </Link>
           ))}

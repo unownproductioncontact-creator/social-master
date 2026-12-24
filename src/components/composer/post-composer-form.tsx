@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { FileVideo, Moon, TriangleAlert } from "lucide-react";
-import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
+import { Check, FileVideo, TriangleAlert } from "lucide-react";
+import { formatInTimeZone } from "date-fns-tz";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
@@ -18,6 +18,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { savePostDraft, scheduleExistingPost, publishPostNowAction } from "@/lib/actions/posts";
 import { PublishNowButton } from "@/components/composer/publish-now-button";
+import { AccountWarningNote } from "@/components/composer/account-warning-note";
 import {
   computeInstagramContentType,
   computeTikTokContentType,
@@ -36,11 +37,17 @@ import {
 } from "@/lib/instagram-collaborators";
 import { INSTAGRAM_TRIAL_COLLABORATORS_ERROR, type InstagramTrialStrategy } from "@/lib/instagram-trial";
 import { TIKTOK_DRAFT_TIMING_LABELS, TIKTOK_DRAFT_TIMINGS, type TikTokDraftTiming } from "@/lib/tiktok-options";
-import type { AccountChoices, AccountPlatform } from "@/lib/social-accounts";
-import { isInQuietWindow, suggestWakeTime, QUIET_WINDOW_LABEL } from "@/lib/schedule-window";
+import { ACCOUNT_PLATFORMS, platformName, type AccountPlatform } from "@/lib/social-accounts";
+import type { ChannelAccount, ChannelGroup } from "@/lib/account-view";
+import {
+  initialDestinations,
+  nextMediaSelection,
+  saveThenRun,
+  toggleDestination,
+  type Destinations,
+} from "@/lib/composer-ui";
+import { noAnswerMessage } from "@/lib/action-error";
 import { getLastUsed, rememberHashtags, rememberScheduleHour, truncatePreview } from "@/lib/last-used";
-
-type ServedPlatform = "INSTAGRAM" | "TIKTOK" | "YOUTUBE" | "FACEBOOK";
 
 type MediaOption = {
   id: string;
@@ -76,7 +83,7 @@ const IG_CONTENT_TYPE_LABELS: Record<string, string> = {
 
 const DATETIME_LOCAL_FORMAT = "yyyy-MM-dd'T'HH:mm";
 
-/** Datetime-local (heure LOCALE du fuseau utilisateur) pour DEMAIN à `hour`:00. Pur calendaire (voir schedule-window). */
+/** Datetime-local (heure LOCALE du fuseau utilisateur) pour DEMAIN à `hour`:00. Pur calendaire. */
 function tomorrowLocalAt(hour: number, timezone: string): string {
   const today = formatInTimeZone(new Date(), timezone, "yyyy-MM-dd");
   const [year, month, day] = today.split("-").map(Number);
@@ -92,40 +99,29 @@ function inOneHourLocal(timezone: string): string {
 
 export function PostComposerForm({
   mediaOptions,
-  instagramConnected,
-  tiktokConnected,
-  youtubeConnected,
-  facebookConnected = false,
+  channels,
   timezone,
   initialPost,
   initialScheduleLocal,
   servedPlatforms,
-  accountChoices = {},
 }: {
   mediaOptions: MediaOption[];
-  instagramConnected: boolean;
-  tiktokConnected: boolean;
-  youtubeConnected: boolean;
-  /** Page Facebook connectée (§40). */
-  facebookConnected?: boolean;
+  /** Comptes connectés, regroupés par chaîne (§44) : une case par compte, jamais un réseau sans nom. */
+  channels: ChannelGroup[];
   /** Fuseau de l'utilisateur (UTC en base, saisie interprétée dans ce fuseau). */
   timezone: string;
   /**
-   * Valeurs initiales. `id` présent = édition d'un post existant (met à jour + masque la
-   * programmation intégrée, gérée par le SchedulePanel de la page). `id` absent = nouveau brouillon
-   * éventuellement pré-rempli (duplication, ?media). Les cases plateformes non fournies retombent sur
-   * les défauts intelligents (= plateforme connectée).
+   * Valeurs initiales. `id` présent = modification d'un brouillon existant. `id` absent = nouveau
+   * brouillon éventuellement pré-rempli (duplication, ?media).
    */
   initialPost?: {
     id?: string;
     caption?: string;
     hashtags?: string[];
     mediaAssetIds?: string[];
-    targetInstagram?: boolean;
+    /** Compte de chaque réseau ciblé (§44) ; absent = nouveau post (voir initialDestinations). */
+    destinations?: Destinations;
     targetInstagramStory?: boolean;
-    targetTiktok?: boolean;
-    targetYoutube?: boolean;
-    targetFacebook?: boolean;
     /** Moment du dépôt du brouillon TikTok (PostTarget.platformOptions.draftTiming, §41). */
     tiktokDraftTiming?: TikTokDraftTiming;
     /** Titre YouTube explicite déjà saisi (PostTarget.platformOptions.title) — vide sinon. */
@@ -135,36 +131,33 @@ export function PostComposerForm({
     instagramCollaborators?: string[];
     /** Réel d'essai (PostTarget.platformOptions.trial) — null/absent = Reel classique. */
     instagramTrial?: InstagramTrialStrategy | null;
-    /** Compte de chaque cible (§44) — absent = le compte principal du réseau. */
-    accountIds?: Partial<Record<AccountPlatform, string>>;
   };
   /** Valeur par défaut du champ de programmation (datetime-local, heure locale). Nouveau post seulement. */
   initialScheduleLocal?: string;
   /** Plateformes déjà servies (cible PUBLISHED/SENT_TO_INBOX) : case cochée-verrouillée, jamais republiée. */
-  servedPlatforms?: ServedPlatform[];
-  /** Comptes connectés par réseau, le principal d'abord (§44) : un menu « Compte » apparaît dès qu'il y en a 2. */
-  accountChoices?: AccountChoices;
+  servedPlatforms?: string[];
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const isEditingExisting = Boolean(initialPost?.id);
-  const servedInstagram = servedPlatforms?.includes("INSTAGRAM") ?? false;
-  const servedTiktok = servedPlatforms?.includes("TIKTOK") ?? false;
-  const servedYoutube = servedPlatforms?.includes("YOUTUBE") ?? false;
-  const servedFacebook = servedPlatforms?.includes("FACEBOOK") ?? false;
+  // Un nouveau post enregistré garde son identifiant : un 2e clic complète ce brouillon, sans en créer un autre.
+  const postIdRef = useRef(initialPost?.id);
+  const isServed = (platform: AccountPlatform) => servedPlatforms?.includes(platform) ?? false;
+  const servedInstagram = isServed("INSTAGRAM");
 
   const [caption, setCaption] = useState(initialPost?.caption ?? "");
   const [hashtagsText, setHashtagsText] = useState((initialPost?.hashtags ?? []).join(" "));
+  // Dernier média ajouté proposé d'office pour un NOUVEAU post seulement : un brouillon dont le média a
+  // été supprimé ne doit pas en recevoir un autre sans que cela se voie.
   const [mediaAssetIds, setMediaAssetIds] = useState<string[]>(
-    initialPost?.mediaAssetIds?.length ? initialPost.mediaAssetIds : mediaOptions[0] ? [mediaOptions[0].id] : []
+    initialPost?.mediaAssetIds ?? (mediaOptions[0] ? [mediaOptions[0].id] : [])
   );
-  // Défauts intelligents (P1-6a) : pour un NOUVEAU post, pré-cocher chaque plateforme connectée. En
-  // édition/duplication, les valeurs explicites du post sont conservées (?? ne retombe que sur null/undefined).
-  const [targetInstagram, setTargetInstagram] = useState(initialPost?.targetInstagram ?? instagramConnected);
+  const [severalMedia, setSeveralMedia] = useState((initialPost?.mediaAssetIds?.length ?? 0) > 1);
+  const [destinations, setDestinations] = useState<Destinations>(() =>
+    initialDestinations(channels, initialPost?.destinations)
+  );
+  const targetInstagram = Boolean(destinations.INSTAGRAM);
   const [targetInstagramStory, setTargetInstagramStory] = useState(initialPost?.targetInstagramStory ?? false);
-  const [targetTiktok, setTargetTiktok] = useState(initialPost?.targetTiktok ?? tiktokConnected);
-  const [targetYoutube, setTargetYoutube] = useState(initialPost?.targetYoutube ?? youtubeConnected);
-  const [targetFacebook, setTargetFacebook] = useState(initialPost?.targetFacebook ?? facebookConnected);
   const [tiktokDraftTiming, setTiktokDraftTiming] = useState<TikTokDraftTiming>(initialPost?.tiktokDraftTiming ?? "scheduled");
   const [youtubeTitle, setYoutubeTitle] = useState(initialPost?.youtubeTitle ?? "");
   const [coverTimeMs, setCoverTimeMs] = useState<number | null>(initialPost?.instagramCoverTimeMs ?? null);
@@ -172,43 +165,6 @@ export function PostComposerForm({
     (initialPost?.instagramCollaborators ?? []).map((u) => `@${u}`).join(", ")
   );
   const [trialChoice, setTrialChoice] = useState<string>(initialPost?.instagramTrial ?? "OFF");
-  // Compte choisi par réseau (§44) : celui du brouillon, sinon le principal (1er de la liste).
-  const [accountIds, setAccountIds] = useState<Partial<Record<AccountPlatform, string>>>(initialPost?.accountIds ?? {});
-  const chosenAccount = (platform: AccountPlatform): string | undefined => {
-    const choices = accountChoices[platform] ?? [];
-    const wanted = accountIds[platform];
-    return choices.some((c) => c.id === wanted) ? wanted : choices[0]?.id;
-  };
-  /** Menu « Compte » sous un réseau coché, seulement s'il a plusieurs comptes connectés. */
-  const accountPicker = (platform: AccountPlatform) => {
-    const choices = accountChoices[platform] ?? [];
-    if (choices.length < 2) return null;
-    const id = `account-${platform.toLowerCase()}`;
-    const items = choices.map((c) => ({ value: c.id, label: c.name }));
-    return (
-      <div className="ml-6 flex flex-wrap items-center gap-2">
-        <Label htmlFor={id} className="text-[12.5px] font-normal text-muted-foreground">
-          Compte :
-        </Label>
-        <Select
-          items={items}
-          value={chosenAccount(platform) ?? null}
-          onValueChange={(v) => setAccountIds((prev) => ({ ...prev, [platform]: v as string }))}
-        >
-          <SelectTrigger id={id} size="sm" className="w-auto">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {items.map((item) => (
-              <SelectItem key={item.value} value={item.value}>
-                {item.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-    );
-  };
   const [dateTime, setDateTime] = useState(initialScheduleLocal ?? "");
   // Vrai dès que l'utilisateur modifie lui-même le champ de programmation (saisie ou raccourci) — sert
   // à protéger sa saisie contre le pré-remplissage mémoire ci-dessous (voir l'effet de montage).
@@ -237,30 +193,32 @@ export function PostComposerForm({
         )
       : null;
 
-  // Valeurs effectives des cases (P1-2) : une plateforme servie est forcée cochée ; TikTok ne peut pas
-  // rester coché sur une combinaison de médias qu'il refuse (sinon la sauvegarde échouerait).
-  const tiktokEligible = tiktokConnected && tiktokContentType !== null;
-  const igChecked = servedInstagram || targetInstagram;
-  const igDisabled = !instagramConnected || servedInstagram;
-  const tiktokChecked = servedTiktok || (targetTiktok && tiktokEligible);
-  const tiktokDisabled = !tiktokConnected || servedTiktok || tiktokContentType === null;
-  // YouTube (Short) : éligible seulement avec EXACTEMENT 1 vidéo (computeYouTubeContentType). Même
-  // logique servie/verrouillée que les deux autres. Le champ « Titre YouTube » n'apparaît que quand la
-  // case est cochée ET actionnable (connecté, média valide, pas déjà publié).
-  const youtubeEligible = youtubeConnected && youtubeContentType !== null;
-  const youtubeChecked = servedYoutube || (targetYoutube && youtubeEligible);
-  const youtubeDisabled = !youtubeConnected || servedYoutube || youtubeContentType === null;
-  const youtubeTitleVisible = youtubeChecked && !youtubeDisabled;
-  const facebookEligible = facebookConnected && facebookContentType !== null;
-  const facebookChecked = servedFacebook || (targetFacebook && facebookEligible);
-  const facebookDisabled = !facebookConnected || servedFacebook || facebookContentType === null;
+  // Valeurs effectives des cases (P1-2) : un réseau déjà servi reste coché ; un réseau ne peut pas rester
+  // coché sur une combinaison de médias qu'il refuse (sinon l'enregistrement échouerait).
+  const mediaAccepted: Record<AccountPlatform, boolean> = {
+    INSTAGRAM: true,
+    TIKTOK: tiktokContentType !== null,
+    YOUTUBE: youtubeContentType !== null, // Short : exactement 1 vidéo
+    FACEBOOK: facebookContentType !== null,
+  };
+  const isTargeted = (platform: AccountPlatform) =>
+    isServed(platform) || (Boolean(destinations[platform]) && mediaAccepted[platform]);
+  const tiktokChecked = isTargeted("TIKTOK");
+  const youtubeChecked = isTargeted("YOUTUBE");
+  const youtubeTitleVisible = youtubeChecked && !isServed("YOUTUBE") && mediaAccepted.YOUTUBE;
+  const accounts = channels.flatMap((c) => c.accounts);
+  /** Ce qui partira vraiment : réseaux cochés, pas encore servis, avec leur compte. */
+  const outgoing = ACCOUNT_PLATFORMS.filter((p) => isTargeted(p) && !isServed(p)).map((platform) => ({
+    platform,
+    account: accounts.find((a) => a.id === destinations[platform])?.name ?? null,
+  }));
   // Collaborateurs Instagram (§28) : Post/Reel/Carrousel seulement (pas de Story), tant que pas publié.
   const igCollaboratorsVisible =
-    targetInstagram && instagramConnected && !servedInstagram && igContentType !== null && igContentType !== "STORY";
+    targetInstagram && !servedInstagram && igContentType !== null && igContentType !== "STORY";
   const parsedCollaborators = useMemo(() => parseInstagramCollaborators(collaboratorsText), [collaboratorsText]);
   const collaboratorsError = igCollaboratorsVisible ? validateInstagramCollaborators(parsedCollaborators) : null;
   // Réel d'essai (§34) : Reel uniquement, tant que pas publié ; jamais avec des collaborateurs.
-  const igTrialVisible = targetInstagram && instagramConnected && !servedInstagram && igContentType === "REEL";
+  const igTrialVisible = targetInstagram && !servedInstagram && igContentType === "REEL";
   const igTrial: InstagramTrialStrategy | null =
     igTrialVisible && (trialChoice === "MANUAL" || trialChoice === "SS_PERFORMANCE") ? trialChoice : null;
   const trialError =
@@ -268,36 +226,21 @@ export function PostComposerForm({
 
   // Avertissements média YouTube (non bloquants) : > 3 min ou horizontal → « pas classé Short ». Calculés
   // seulement quand la case est cochée et qu'un unique média vidéo est sélectionné (sinon rien à dire).
-  const youtubeMediaWarnings = useMemo(() => {
-    if (!youtubeChecked || selectedMedia.length !== 1 || !selectedMedia[0].isVideo) return [];
-    const m = selectedMedia[0];
-    return checkYouTubeShortCompatibility({
-      mimeType: m.mimeType,
-      sizeBytes: m.sizeBytes ?? 0,
-      durationSec: m.durationSec ?? null,
-      width: m.width ?? null,
-      height: m.height ?? null,
-    }).filter((issue) => issue.level === "warning");
-  }, [youtubeChecked, selectedMedia]);
-
-  // Avertissement fenêtre morte 23h–7h (P1-3) : l'heure saisie est interprétée dans le fuseau utilisateur.
-  const quietWarning = useMemo(() => {
-    if (!dateTime) return false;
-    const instant = fromZonedTime(dateTime, timezone);
-    if (Number.isNaN(instant.getTime())) return false;
-    return isInQuietWindow(instant, timezone);
-  }, [dateTime, timezone]);
+  const youtubeMedia = youtubeChecked && selectedMedia.length === 1 && selectedMedia[0].isVideo ? selectedMedia[0] : null;
+  const youtubeMediaWarnings = youtubeMedia
+    ? checkYouTubeShortCompatibility({
+        mimeType: youtubeMedia.mimeType,
+        sizeBytes: youtubeMedia.sizeBytes ?? 0,
+        durationSec: youtubeMedia.durationSec ?? null,
+        width: youtubeMedia.width ?? null,
+        height: youtubeMedia.height ?? null,
+      }).filter((issue) => issue.level === "warning")
+    : [];
 
   /** Change l'horaire ET marque le champ comme touché — passe par ici pour toute modif (saisie ou raccourci). */
   function updateDateTime(value: string) {
     dateTimeTouchedRef.current = true;
     setDateTime(value);
-  }
-
-  function shiftToWakeTime() {
-    const instant = fromZonedTime(dateTime, timezone);
-    if (Number.isNaN(instant.getTime())) return;
-    updateDateTime(formatInTimeZone(suggestWakeTime(instant, timezone), timezone, DATETIME_LOCAL_FORMAT));
   }
 
   // Mémoire de saisie (P2-5b) : lue seulement APRÈS montage — localStorage n'existe pas côté serveur, le
@@ -307,11 +250,10 @@ export function PostComposerForm({
     const stored = getLastUsed();
     if (!stored) return;
     if (stored.hashtags) setLastUsedHashtags(stored.hashtags);
-    // Horaire mémorisé : uniquement pour un NOUVEAU post (le bloc de programmation est masqué en
-    // édition, cf. `!isEditingExisting` plus bas — `initialScheduleLocal` n'est d'ailleurs jamais fourni
-    // dans ce cas), et seulement si l'utilisateur n'a pas déjà touché le champ entre le montage et
-    // l'exécution de cet effet. Remplace UNIQUEMENT l'heure du défaut serveur (demain 18:00, ou
-    // {?date}T18:00 — voir composer/page.tsx), en conservant la date déjà calculée côté serveur.
+    // Horaire mémorisé : uniquement pour un NOUVEAU post (`initialScheduleLocal` n'est jamais fourni en
+    // modification : la date reste vide, à choisir), et seulement si l'utilisateur n'a pas déjà touché le
+    // champ entre le montage et l'exécution de cet effet. Remplace UNIQUEMENT l'heure du défaut serveur
+    // (demain 18:00, ou {?date}T18:00 — voir composer/page.tsx), en conservant la date déjà calculée.
     if (!isEditingExisting && stored.scheduleHour && !dateTimeTouchedRef.current) {
       const datePart = (initialScheduleLocal ?? "").slice(0, 10);
       if (datePart) setDateTime(`${datePart}T${stored.scheduleHour}`);
@@ -319,95 +261,101 @@ export function PostComposerForm({
   }, [isEditingExisting, initialScheduleLocal]);
 
   function toggleMedia(id: string) {
-    setMediaAssetIds((prev) => (prev.includes(id) ? prev.filter((m) => m !== id) : [...prev, id]));
+    setMediaAssetIds((prev) => nextMediaSelection(prev, id, severalMedia));
   }
 
+  /** Quitter « plusieurs médias » ne garde que le premier : jamais de média choisi sans que cela se voie. */
+  function handleSeveralMedia(several: boolean) {
+    setSeveralMedia(several);
+    if (!several) setMediaAssetIds((prev) => prev.slice(0, 1));
+  }
+
+  const payload = {
+    caption,
+    hashtags: hashtagsText
+      .split(/[\s,]+/)
+      .map((h) => h.trim().replace(/^#/, ""))
+      .filter(Boolean),
+    mediaAssetIds,
+    targetInstagram: isTargeted("INSTAGRAM"),
+    targetInstagramStory,
+    targetTiktok: tiktokChecked,
+    tiktokDraftTiming: tiktokChecked ? tiktokDraftTiming : undefined,
+    targetYoutube: youtubeChecked,
+    targetFacebook: isTargeted("FACEBOOK"),
+    // Titre envoyé UNIQUEMENT s'il est saisi (trim) et pertinent (case cochée/actionnable) : sinon le
+    // worker reconstruit le repli (1re ligne de légende via youtubeTitleFallback), jamais stocké vide.
+    youtubeTitle: youtubeTitleVisible && youtubeTitle.trim() ? youtubeTitle.trim() : undefined,
+    instagramCoverTimeMs: igContentType === "REEL" ? coverTimeMs : null,
+    instagramCollaborators: igCollaboratorsVisible ? parsedCollaborators : undefined,
+    instagramTrial: igTrial,
+    // Compte de chaque réseau coché (§44), toujours explicite.
+    accountIds: Object.fromEntries(
+      ACCOUNT_PLATFORMS.filter(isTargeted).map((platform) => [platform, destinations[platform]])
+    ),
+  };
+  // Dernière version enregistrée, comparée à l'écran : dit s'il reste des modifications à enregistrer.
+  const currentVersion = JSON.stringify(payload);
+  const [savedVersion, setSavedVersion] = useState(currentVersion);
+  const isModified = currentVersion !== savedVersion;
+
   /**
-   * Enregistre le brouillon, puis — en mode « schedule » avec un horaire renseigné — programme le post
-   * dans la foulée (P1-6b). Si la programmation échoue APRÈS un enregistrement réussi, le brouillon
-   * existe déjà : on redirige vers sa page d'édition (le SchedulePanel y permet de reprendre).
+   * Enregistre ce qui est à l'écran, puis programme (« schedule ») ou publie (« now ») — nouveau post comme
+   * brouillon existant (saveThenRun). Si l'envoi échoue APRÈS un enregistrement réussi, le brouillon
+   * existe déjà : on va sur sa page, où tout peut être repris.
    */
   function submit(mode: "schedule" | "draft" | "now") {
     if (collaboratorsError || trialError) {
       toast.error(collaboratorsError ?? trialError);
       return;
     }
-    const hashtags = hashtagsText
-      .split(/[\s,]+/)
-      .map((h) => h.trim().replace(/^#/, ""))
-      .filter(Boolean);
 
     startTransition(async () => {
-      const result = await savePostDraft({
-        postId: initialPost?.id,
-        caption,
-        hashtags,
-        mediaAssetIds,
-        targetInstagram: igChecked,
-        targetInstagramStory,
-        targetTiktok: tiktokChecked,
-        tiktokDraftTiming: tiktokChecked ? tiktokDraftTiming : undefined,
-        targetYoutube: youtubeChecked,
-        targetFacebook: facebookChecked,
-        // Titre envoyé UNIQUEMENT s'il est saisi (trim) et pertinent (case cochée/actionnable) : sinon le
-        // worker reconstruit le repli (1re ligne de légende via youtubeTitleFallback), jamais stocké vide.
-        youtubeTitle: youtubeTitleVisible && youtubeTitle.trim() ? youtubeTitle.trim() : undefined,
-        instagramCoverTimeMs: igContentType === "REEL" ? coverTimeMs : null,
-        instagramCollaborators: igCollaboratorsVisible ? parsedCollaborators : undefined,
-        instagramTrial: igTrial,
-        // Compte de chaque réseau coché (§44) : seulement quand il y a un choix à transmettre.
-        accountIds: {
-          INSTAGRAM: igChecked ? chosenAccount("INSTAGRAM") : undefined,
-          TIKTOK: tiktokChecked ? chosenAccount("TIKTOK") : undefined,
-          YOUTUBE: youtubeChecked ? chosenAccount("YOUTUBE") : undefined,
-          FACEBOOK: facebookChecked ? chosenAccount("FACEBOOK") : undefined,
-        },
-      });
-      if (result.error) {
-        toast.error(result.error);
-        return;
-      }
-      const savedId = result.postId!;
-
-      // Mémoire de saisie (P2-5b) : un enregistrement réussi retient les hashtags saisis, et l'heure de
-      // programmation si un horaire était renseigné dans le champ — indépendamment du sort de la
-      // programmation elle-même ci-dessous (rememberHashtags/rememberScheduleHour ignorent déjà les
-      // valeurs vides/invalides, voir last-used.ts).
-      rememberHashtags(hashtagsText);
-      const hourPart = dateTime.trim() !== "" ? dateTime.split("T")[1] : undefined;
-      if (hourPart) rememberScheduleHour(hourPart);
-
-      // « Publier maintenant » : publication immédiate (ignore le champ horaire).
-      if (mode === "now") {
-        const publishResult = await publishPostNowAction({ postId: savedId, timezone });
-        if (publishResult.error) {
-          toast.error(`Brouillon enregistré, mais la publication immédiate a échoué : ${publishResult.error} Reprenez ci-dessous.`);
-        } else {
-          toast.success("Publication lancée — elle part maintenant.");
+      try {
+        const result = await saveThenRun({
+          postId: postIdRef.current,
+          modified: mode === "draft" || isModified,
+          save: async () => {
+            const saved = await savePostDraft({ postId: postIdRef.current, ...payload });
+            if (saved.postId) {
+              postIdRef.current = saved.postId;
+              setSavedVersion(currentVersion);
+            }
+            return saved;
+          },
+          run:
+            mode === "schedule"
+              ? (postId) => scheduleExistingPost({ postId, scheduledAtLocal: dateTime, timezone })
+              : mode === "now"
+                ? (postId) => publishPostNowAction({ postId, timezone })
+                : undefined,
+        });
+        if (result.step === "save") {
+          toast.error(result.error);
+          return;
         }
-        router.push(`/composer/${savedId}`);
-        router.refresh();
-        return;
-      }
 
-      const shouldSchedule = mode === "schedule" && dateTime.trim() !== "";
-      if (!shouldSchedule) {
-        toast.success("Brouillon enregistré.");
-        router.push(`/composer/${savedId}`);
-        router.refresh();
-        return;
-      }
+        // Mémoire de saisie (P2-5b) : hashtags et heure saisis, une fois le brouillon enregistré
+        // (valeurs vides ou invalides ignorées, voir last-used.ts).
+        rememberHashtags(hashtagsText);
+        rememberScheduleHour(dateTime.split("T")[1] ?? "");
 
-      const scheduleResult = await scheduleExistingPost({ postId: savedId, scheduledAtLocal: dateTime, timezone });
-      if (scheduleResult.error) {
-        toast.error(`Brouillon enregistré, mais la programmation a échoué : ${scheduleResult.error} Reprenez la programmation ci-dessous.`);
-        router.push(`/composer/${savedId}`);
+        if (result.step === "run") {
+          toast.error(
+            `${mode === "now" ? "La publication" : "La programmation"} a échoué : ${result.error} Votre brouillon est enregistré.`
+          );
+        } else if (mode === "draft") {
+          toast.success("Brouillon enregistré.");
+        } else if (mode === "now") {
+          toast.success("Publication lancée — elle part maintenant.");
+        } else {
+          toast.success("Post programmé.");
+        }
+        router.push(`/composer/${result.postId}`);
         router.refresh();
-        return;
+      } catch (err) {
+        toast.error(noAnswerMessage(err));
       }
-      toast.success("Post programmé.");
-      router.push(`/composer/${savedId}`);
-      router.refresh();
     });
   }
 
@@ -415,13 +363,114 @@ export function PostComposerForm({
     .filter(Boolean)
     .join("\n\n");
 
-  const primaryLabel = isPending ? "Enregistrement…" : dateTime ? "Programmer" : "Enregistrer le brouillon";
-
   // Puce « Réutiliser les derniers hashtags » (P2-5b) : seulement si le champ était vide au montage
   // (jamais sur un post dupliqué/édité qui a déjà ses hashtags) ET s'il est ENCORE vide (se cache dès
   // que l'utilisateur tape ou clique la puce) ET qu'une mémoire existe.
   const hashtagsEmptyAtMount = !initialPost?.hashtags?.length;
   const showReuseHashtagsChip = hashtagsEmptyAtMount && hashtagsText.trim() === "" && Boolean(lastUsedHashtags);
+
+  /** Précision affichée à côté du compte : type de publication, ou raison pour laquelle il est indisponible. */
+  const accountHint: Record<AccountPlatform, ReactNode> = {
+    INSTAGRAM: igContentType && (
+      <Badge variant="outline" className="text-xs">
+        {IG_CONTENT_TYPE_LABELS[igContentType]}
+      </Badge>
+    ),
+    TIKTOK:
+      selectedMedia.length === 0
+        ? null
+        : tiktokContentType === null
+          ? "1 vidéo seule, ou uniquement des photos"
+          : tiktokContentType === "TIKTOK_VIDEO"
+            ? "en brouillon, à finaliser dans l’app TikTok"
+            : "post photo, en brouillon",
+    YOUTUBE:
+      selectedMedia.length > 0 && youtubeContentType === null ? (
+        "une seule vidéo"
+      ) : (
+        <Badge variant="outline" className="text-xs">
+          Short
+        </Badge>
+      ),
+    FACEBOOK: facebookContentType ? (
+      <Badge variant="outline" className="text-xs">
+        {FACEBOOK_CONTENT_TYPE_LABELS[facebookContentType]}
+      </Badge>
+    ) : selectedMedia.length > 0 ? (
+      "une vidéo seule, ou de 1 à 10 photos"
+    ) : null,
+  };
+
+  /** Une case par COMPTE : réseau et nom du compte toujours lisibles ensemble. */
+  function accountRow(account: ChannelAccount) {
+    const { platform } = account;
+    const served = isServed(platform);
+    const checked = isTargeted(platform) && destinations[platform] === account.id;
+    return (
+      <div key={account.id} className="space-y-1.5">
+        <div className="flex items-start gap-2">
+          <Checkbox
+            id={`target-${account.id}`}
+            className="mt-0.5"
+            checked={checked}
+            disabled={served || !mediaAccepted[platform]}
+            onCheckedChange={(value) => setDestinations((prev) => toggleDestination(prev, account, value === true))}
+          />
+          <Label
+            htmlFor={`target-${account.id}`}
+            className="min-w-0 flex-wrap gap-x-1.5 gap-y-1 text-[13.5px] leading-snug font-normal"
+          >
+            <span className="font-medium">{platformName(platform)}</span>
+            <span className="break-all">{account.name}</span>
+            {!served && <span className="text-[12px] text-muted-foreground">{accountHint[platform]}</span>}
+          </Label>
+        </div>
+        {account.warning && !served && <AccountWarningNote message={account.warning} className="ml-6" />}
+        {checked && served && (
+          <p className="ml-6 text-[11.5px] text-muted-foreground">
+            {platform === "TIKTOK"
+              ? "Déjà envoyé en brouillon TikTok."
+              : `Déjà publié sur ${platformName(platform)} — ne sera pas republié.`}
+          </p>
+        )}
+        {checked && platform === "INSTAGRAM" && !served && selectedMedia.length === 1 && (
+          <div className="ml-6 flex items-center gap-2">
+            <Checkbox
+              id="target-instagram-story"
+              checked={targetInstagramStory}
+              onCheckedChange={(value) => setTargetInstagramStory(value === true)}
+            />
+            <Label htmlFor="target-instagram-story" className="text-[13.5px] font-normal text-muted-foreground">
+              Publier en Story plutôt qu&rsquo;en {mediaMeta[0]?.isVideo ? "Reel" : "post"}
+            </Label>
+          </div>
+        )}
+        {checked && platform === "TIKTOK" && !served && (
+          <div className="ml-6 flex flex-wrap items-center gap-2">
+            <Label htmlFor="tiktok-draft-timing" className="text-[12.5px] font-normal text-muted-foreground">
+              Brouillon déposé :
+            </Label>
+            <Select
+              items={TIKTOK_TIMING_OPTIONS}
+              value={tiktokDraftTiming}
+              onValueChange={(v) => setTiktokDraftTiming(v as TikTokDraftTiming)}
+            >
+              <SelectTrigger id="tiktok-draft-timing" size="sm" className="w-auto">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {TIKTOK_TIMING_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="grid gap-6 lg:grid-cols-2">
@@ -431,6 +480,18 @@ export function PostComposerForm({
             <Label className="text-xs font-semibold">
               Média {selectedMedia.length > 1 && `(${selectedMedia.length} sélectionnés, carrousel)`}
             </Label>
+            {mediaOptions.length > 1 && (
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="several-media"
+                  checked={severalMedia}
+                  onCheckedChange={(checked) => handleSeveralMedia(checked === true)}
+                />
+                <Label htmlFor="several-media" className="text-[12.5px] font-normal text-muted-foreground">
+                  Plusieurs médias (carrousel)
+                </Label>
+              </div>
+            )}
           </div>
           {mediaOptions.length === 0 ? (
             <div className="space-y-2.5 rounded-lg border border-dashed border-border px-3 py-4">
@@ -442,7 +503,8 @@ export function PostComposerForm({
               </Link>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+            // Hauteur limitée : sur un téléphone, une longue médiathèque repoussait la légende très loin.
+            <div className="grid max-h-[26rem] grid-cols-3 gap-2 overflow-y-auto md:grid-cols-4 lg:grid-cols-6">
               {mediaOptions.map((media) => {
                 const position = mediaAssetIds.indexOf(media.id);
                 const isSelected = position !== -1;
@@ -451,6 +513,7 @@ export function PostComposerForm({
                     <button
                       type="button"
                       onClick={() => toggleMedia(media.id)}
+                      aria-pressed={isSelected}
                       title={media.name}
                       className={`relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-lg border-2 bg-muted ${
                         isSelected ? "border-foreground" : "border-transparent"
@@ -471,8 +534,8 @@ export function PostComposerForm({
                         </span>
                       )}
                       {isSelected && (
-                        <span className="absolute right-1 top-1 flex size-4 items-center justify-center rounded-full bg-foreground text-[10px] text-background">
-                          {position + 1}
+                        <span className="absolute right-1 top-1 flex size-5 items-center justify-center rounded-full bg-foreground text-[10px] text-background">
+                          {severalMedia ? position + 1 : <Check className="size-3" />}
                         </span>
                       )}
                     </button>
@@ -542,145 +605,30 @@ export function PostComposerForm({
           />
         </div>
 
-        <div className="space-y-2.5">
-          <Label className="text-xs font-semibold">Plateformes</Label>
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Checkbox
-                id="target-instagram"
-                checked={igChecked}
-                disabled={igDisabled}
-                onCheckedChange={(checked) => setTargetInstagram(checked === true)}
-              />
-              <Label htmlFor="target-instagram" className="text-[13.5px] font-normal">
-                Instagram {!instagramConnected && <span className="text-muted-foreground">(non connecté)</span>}
-                {instagramConnected && !servedInstagram && igContentType && (
-                  <Badge variant="outline" className="ml-2 text-xs">
-                    {IG_CONTENT_TYPE_LABELS[igContentType]}
-                  </Badge>
-                )}
-              </Label>
+        <div className="space-y-3">
+          <Label className="text-xs font-semibold">Où publier</Label>
+          {accounts.length === 0 && (
+            <p className="text-[12.5px] text-muted-foreground">
+              Aucun compte connecté.{" "}
+              <Link href="/connections" className="font-semibold underline underline-offset-2">
+                Connecter un compte
+              </Link>
+            </p>
+          )}
+          {channels.map((channel) => (
+            <div
+              key={channel.title}
+              className={channels.length > 1 ? "space-y-2.5 rounded-lg border border-border p-3" : "space-y-2.5"}
+            >
+              {channels.length > 1 && <p className="text-[12.5px] font-semibold">{channel.title}</p>}
+              {channel.accounts.map(accountRow)}
             </div>
-            {servedInstagram && (
-              <p className="ml-6 text-[11.5px] text-muted-foreground">
-                Déjà publié sur Instagram — ne sera pas republié.
-              </p>
-            )}
-            {igChecked && !servedInstagram && accountPicker("INSTAGRAM")}
-            {targetInstagram && !servedInstagram && selectedMedia.length === 1 && (
-              <div className="ml-6 flex items-center gap-2">
-                <Checkbox
-                  id="target-instagram-story"
-                  checked={targetInstagramStory}
-                  onCheckedChange={(checked) => setTargetInstagramStory(checked === true)}
-                />
-                <Label htmlFor="target-instagram-story" className="text-[13.5px] font-normal text-muted-foreground">
-                  Publier en Story plutôt qu'en {mediaMeta[0]?.isVideo ? "Reel" : "post"}
-                </Label>
-              </div>
-            )}
-          </div>
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Checkbox
-                id="target-tiktok"
-                checked={tiktokChecked}
-                disabled={tiktokDisabled}
-                onCheckedChange={(checked) => setTargetTiktok(checked === true)}
-              />
-              <Label htmlFor="target-tiktok" className="text-[13.5px] font-normal">
-                TikTok{" "}
-                {!tiktokConnected && <span className="text-muted-foreground">(non connecté)</span>}
-                {tiktokConnected && !servedTiktok && tiktokContentType === null && selectedMedia.length > 0 && (
-                  <span className="text-muted-foreground">(1 vidéo seule, ou uniquement des photos)</span>
-                )}
-                {tiktokConnected && !servedTiktok && tiktokContentType === "TIKTOK_VIDEO" && (
-                  <span className="text-muted-foreground">— publié en brouillon (à finaliser dans l'app TikTok)</span>
-                )}
-                {tiktokConnected && !servedTiktok && tiktokContentType === "TIKTOK_PHOTO" && (
-                  <span className="text-muted-foreground">— post photo, en brouillon</span>
-                )}
-              </Label>
-            </div>
-            {tiktokChecked && !servedTiktok && accountPicker("TIKTOK")}
-            {tiktokChecked && !servedTiktok && (
-              <div className="ml-6 flex flex-wrap items-center gap-2">
-                <Label htmlFor="tiktok-draft-timing" className="text-[12.5px] font-normal text-muted-foreground">
-                  Brouillon déposé :
-                </Label>
-                <Select
-                  items={TIKTOK_TIMING_OPTIONS}
-                  value={tiktokDraftTiming}
-                  onValueChange={(v) => setTiktokDraftTiming(v as TikTokDraftTiming)}
-                >
-                  <SelectTrigger id="tiktok-draft-timing" size="sm" className="w-auto">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {TIKTOK_TIMING_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-            {servedTiktok && (
-              <p className="ml-6 text-[11.5px] text-muted-foreground">Déjà envoyé en brouillon TikTok.</p>
-            )}
-          </div>
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Checkbox
-                id="target-youtube"
-                checked={youtubeChecked}
-                disabled={youtubeDisabled}
-                onCheckedChange={(checked) => setTargetYoutube(checked === true)}
-              />
-              <Label htmlFor="target-youtube" className="text-[13.5px] font-normal">
-                YouTube (Short){" "}
-                {!youtubeConnected && <span className="text-muted-foreground">(non connecté)</span>}
-                {youtubeConnected && !servedYoutube && youtubeContentType === null && selectedMedia.length > 0 && (
-                  <span className="text-muted-foreground">— YouTube Shorts : une seule vidéo</span>
-                )}
-              </Label>
-            </div>
-            {youtubeChecked && !servedYoutube && accountPicker("YOUTUBE")}
-            {servedYoutube && (
-              <p className="ml-6 text-[11.5px] text-muted-foreground">
-                Déjà publié sur YouTube — ne sera pas republié.
-              </p>
-            )}
-          </div>
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Checkbox
-                id="target-facebook"
-                checked={facebookChecked}
-                disabled={facebookDisabled}
-                onCheckedChange={(checked) => setTargetFacebook(checked === true)}
-              />
-              <Label htmlFor="target-facebook" className="text-[13.5px] font-normal">
-                Facebook (Page){" "}
-                {!facebookConnected && <span className="text-muted-foreground">(non connectée)</span>}
-                {facebookConnected && !servedFacebook && facebookContentType && (
-                  <Badge variant="outline" className="ml-2 text-xs">
-                    {FACEBOOK_CONTENT_TYPE_LABELS[facebookContentType]}
-                  </Badge>
-                )}
-                {facebookConnected && !servedFacebook && facebookContentType === null && selectedMedia.length > 0 && (
-                  <span className="text-muted-foreground">— une vidéo seule, ou de 1 à 10 photos</span>
-                )}
-              </Label>
-            </div>
-            {facebookChecked && !servedFacebook && accountPicker("FACEBOOK")}
-            {servedFacebook && (
-              <p className="ml-6 text-[11.5px] text-muted-foreground">
-                Déjà publié sur Facebook — ne sera pas republié.
-              </p>
-            )}
-          </div>
+          ))}
+          {channels.length > 1 && (
+            <p className="text-[11.5px] text-muted-foreground">
+              Un seul compte par réseau dans un même post : cocher un autre compte remplace le premier.
+            </p>
+          )}
         </div>
 
         {targetInstagram && !servedInstagram && igContentType === "REEL" && selectedMedia[0]?.isVideo && (
@@ -769,92 +717,90 @@ export function PostComposerForm({
           </div>
         )}
 
-        {!isEditingExisting && (
-          <div className="space-y-2.5 rounded-lg border border-border p-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="composer-schedule" className="text-xs font-semibold">
-                Programmation ({timezone})
-              </Label>
-              <DateTimePicker
-                id="composer-schedule"
-                value={dateTime}
-                onChange={updateDateTime}
-                timezone={timezone}
-              />
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              <Button type="button" variant="outline" size="sm" onClick={() => updateDateTime(tomorrowLocalAt(12, timezone))}>
-                Demain 12h
-              </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => updateDateTime(tomorrowLocalAt(18, timezone))}>
-                Demain 18h
-              </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => updateDateTime(inOneHourLocal(timezone))}>
-                Dans 1 h
-              </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => updateDateTime("")}>
-                Brouillon seulement
-              </Button>
-            </div>
-            <p className="text-[11.5px] text-muted-foreground">
-              Laissez vide pour enregistrer un simple brouillon (vous le programmerez plus tard).
-            </p>
-            {tiktokChecked && !servedTiktok && (
-              <p className="text-[11.5px] text-muted-foreground">
-                {tiktokDraftTiming === "now" ? (
-                  <>
-                    Le brouillon TikTok est déposé <span className="font-medium text-foreground">dès la programmation</span>{" "}
-                    dans vos notifications TikTok (vous le publiez depuis l’app quand vous voulez). L’horaire ci-dessus
-                    s’applique aux autres plateformes.
-                  </>
-                ) : (
-                  <>
-                    Le brouillon TikTok arrive dans vos notifications TikTok{" "}
-                    <span className="font-medium text-foreground">à l’heure prévue</span>, avec la légende envoyée sur
-                    Telegram : il ne reste qu’à le publier depuis l’app.
-                  </>
-                )}
-              </p>
-            )}
-            {quietWarning && (
-              <div className="flex flex-col gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-[12.5px] text-amber-700 dark:text-amber-400 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-start gap-2">
-                  <Moon className="mt-0.5 size-4 shrink-0" />
-                  <p>{QUIET_WINDOW_LABEL}</p>
-                </div>
-                <Button type="button" variant="outline" size="sm" onClick={shiftToWakeTime} className="shrink-0">
-                  Décaler à 7h10
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {isEditingExisting ? (
-          <Button onClick={() => submit("draft")} disabled={isPending || mediaAssetIds.length === 0} className="w-full sm:w-auto">
-            {isPending ? "Enregistrement…" : "Enregistrer le brouillon"}
-          </Button>
-        ) : (
-          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-            <Button onClick={() => submit("schedule")} disabled={isPending || mediaAssetIds.length === 0} className="w-full sm:w-auto">
-              {primaryLabel}
-            </Button>
-            <PublishNowButton
-              onConfirm={() => submit("now")}
-              disabled={isPending || mediaAssetIds.length === 0}
-              platforms={{ instagram: igChecked, tiktok: tiktokChecked, youtube: youtubeChecked, facebook: facebookChecked }}
-              className="w-full sm:w-auto"
+        <div className="space-y-2.5 rounded-lg border border-border p-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="composer-schedule" className="text-xs font-semibold">
+              Programmation ({timezone})
+            </Label>
+            <DateTimePicker
+              id="composer-schedule"
+              value={dateTime}
+              onChange={updateDateTime}
+              timezone={timezone}
             />
-            <Button
-              variant="outline"
-              onClick={() => submit("draft")}
-              disabled={isPending || mediaAssetIds.length === 0}
-              className="w-full sm:w-auto"
-            >
-              Enregistrer comme brouillon
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Button type="button" variant="outline" size="sm" onClick={() => updateDateTime(tomorrowLocalAt(12, timezone))}>
+              Demain 12h
+            </Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => updateDateTime(tomorrowLocalAt(18, timezone))}>
+              Demain 18h
+            </Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => updateDateTime(inOneHourLocal(timezone))}>
+              Dans 1 h
+            </Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => updateDateTime("")}>
+              Effacer la date
             </Button>
           </div>
-        )}
+          <p className="text-[11.5px] text-muted-foreground">
+            Sans date : enregistrez un simple brouillon, vous le programmerez plus tard.
+          </p>
+          {tiktokChecked && !isServed("TIKTOK") && (
+            <p className="text-[11.5px] text-muted-foreground">
+              {tiktokDraftTiming === "now" ? (
+                <>
+                  Le brouillon TikTok est déposé <span className="font-medium text-foreground">dès la programmation</span>{" "}
+                  dans vos notifications TikTok (vous le publiez depuis l’app quand vous voulez). L’horaire ci-dessus
+                  s’applique aux autres plateformes.
+                </>
+              ) : (
+                <>
+                  Le brouillon TikTok arrive dans vos notifications TikTok{" "}
+                  <span className="font-medium text-foreground">à l’heure prévue</span>, avec la légende envoyée sur
+                  Telegram : il ne reste qu’à le publier depuis l’app.
+                </>
+              )}
+            </p>
+          )}
+        </div>
+
+        <p className="text-[12.5px] text-muted-foreground">
+          {outgoing.length > 0 ? (
+            <>
+              Partira sur :{" "}
+              <span className="font-medium break-words text-foreground">
+                {outgoing.map((d) => (d.account ? `${platformName(d.platform)} (${d.account})` : platformName(d.platform))).join(", ")}
+              </span>
+            </>
+          ) : (
+            "Aucun compte coché : choisissez où publier."
+          )}
+          {isEditingExisting && isModified && " Vos modifications seront enregistrées avant l’envoi."}
+        </p>
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+          <Button
+            onClick={() => submit("schedule")}
+            disabled={isPending || !dateTime || mediaAssetIds.length === 0 || outgoing.length === 0}
+            className="w-full sm:w-auto"
+          >
+            {isPending ? "Un instant…" : "Programmer"}
+          </Button>
+          <PublishNowButton
+            onConfirm={() => submit("now")}
+            disabled={isPending || mediaAssetIds.length === 0 || outgoing.length === 0}
+            destinations={outgoing}
+            className="w-full sm:w-auto"
+          />
+          <Button
+            variant="outline"
+            onClick={() => submit("draft")}
+            disabled={isPending || mediaAssetIds.length === 0}
+            className="w-full sm:w-auto"
+          >
+            Enregistrer le brouillon
+          </Button>
+        </div>
       </div>
 
       <div>

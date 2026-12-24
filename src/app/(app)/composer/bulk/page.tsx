@@ -3,7 +3,10 @@ import { db } from "@/lib/db";
 import { getPublicMediaUrl } from "@/lib/storage";
 import { getBulkQuotaInfo } from "@/lib/actions/bulk-info";
 import { BulkComposer } from "@/components/bulk/bulk-composer";
+import { AccountWarningNote } from "@/components/composer/account-warning-note";
 import { PageHeader } from "@/components/layout/page-header";
+import { accountWarning } from "@/lib/account-warning";
+import { accountFullName, platformName, principalAccount } from "@/lib/social-accounts";
 
 /**
  * Page « Publication en masse » (LOT L5) : uploader plusieurs vidéos et tout paramétrer/programmer
@@ -33,7 +36,7 @@ export default async function BulkComposerPage() {
       where: { userId: session.userId, status: "READY" },
       orderBy: { createdAt: "desc" },
     }),
-    db.socialAccount.findMany({ where: { userId: session.userId }, select: { platform: true } }),
+    db.socialAccount.findMany({ where: { userId: session.userId } }),
     getBulkQuotaInfo(),
   ]);
 
@@ -54,6 +57,11 @@ export default async function BulkComposerPage() {
     (platform) => accounts.filter((a) => a.platform === platform).length > 1
   );
 
+  const principals = (["TIKTOK", "INSTAGRAM", "YOUTUBE"] as const).map((p) => principalAccount(accounts, p));
+  const [tiktok, instagram, youtube] = principals.map((account) =>
+    account ? { name: accountFullName(account), warning: accountWarning(account) } : undefined
+  );
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -61,17 +69,26 @@ export default async function BulkComposerPage() {
         description="Importez plusieurs vidéos, réglez légende, hashtags, horaires et plateformes pour tout le lot, puis programmez d'un coup."
       />
       {hasSeveralAccounts && (
-        <p className="text-[12.5px] text-muted-foreground">
-          La publication en masse utilise vos comptes principaux. Pour une autre chaîne (ex. vos clips), créez les
-          posts un par un ou demandez à Claude.
-        </p>
+        <div className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-[12.5px] text-amber-700 dark:text-amber-400">
+          <p>
+            Tout le lot part sur vos comptes principaux :{" "}
+            <span className="font-semibold">
+              {principals
+                .flatMap((account) => (account ? `${platformName(account.platform)} ${accountFullName(account)}` : []))
+                .join(", ")}
+            </span>
+            .
+          </p>
+          <p>Pour une autre chaîne, créez les posts un par un ou demandez à Claude.</p>
+        </div>
+      )}
+      {[tiktok, instagram, youtube].map(
+        (account) => account?.warning && <AccountWarningNote key={account.warning} message={account.warning} />
       )}
 
       <BulkComposer
         libraryMedia={libraryMedia}
-        instagramConnected={accounts.some((a) => a.platform === "INSTAGRAM")}
-        tiktokConnected={accounts.some((a) => a.platform === "TIKTOK")}
-        youtubeConnected={accounts.some((a) => a.platform === "YOUTUBE")}
+        accounts={{ tiktok, instagram, youtube }}
         initialQuota={quota}
         timezone={timezone}
       />

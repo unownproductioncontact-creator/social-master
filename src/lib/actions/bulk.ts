@@ -45,6 +45,9 @@ const BulkItemSchema = z.object({
   platforms: PlatformsSchema,
   baseTime: IsoDate,
   timing: TimingSchema,
+  // Identifiant de la carte (navigateur) : un renvoi après une réponse perdue ne crée pas de doublon.
+  // Facultatif : une page ouverte avant la mise à jour ne l'envoie pas.
+  bulkKey: z.string().min(8).max(64).optional(),
 });
 
 const ScheduleManySchema = z.object({

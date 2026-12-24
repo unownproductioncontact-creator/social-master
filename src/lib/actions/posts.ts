@@ -3,9 +3,11 @@
 import * as z from "zod";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import { fromZonedTime } from "date-fns-tz";
 import { verifySession } from "@/lib/dal";
 import { db } from "@/lib/db";
 import { unschedulePost } from "@/lib/scheduler";
+import { isWaiting, withTikTokFinalized } from "@/lib/post-attention";
 import {
   saveDraftForUser,
   schedulePostForUser,
@@ -28,17 +30,28 @@ export async function savePostDraft(input: SavePostInput): Promise<SavePostResul
   return result;
 }
 
-export async function deletePost(postId: string): Promise<void> {
+/** Message d'une étape refusée, affiché tel quel (« Envoi en cours vers… », annulation YouTube impossible). */
+function messageOf(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
+}
+
+export async function deletePost(postId: string): Promise<ScheduleResult> {
   const session = await verifySession();
   const post = await db.post.findUnique({ where: { id: postId } });
-  if (!post || post.userId !== session.userId) return;
+  if (!post || post.userId !== session.userId) return { error: "Post introuvable (déjà supprimé ?)." };
 
   if (post.status !== "DRAFT") {
-    await unschedulePost(postId);
+    try {
+      await unschedulePost(postId);
+    } catch (err) {
+      // Rien n'est supprimé : sans le post, plus rien ne dirait que la vidéo sortira quand même.
+      return { error: messageOf(err, "Suppression impossible.") };
+    }
   }
-  await db.post.delete({ where: { id: postId } });
+  await db.post.deleteMany({ where: { id: postId, userId: session.userId } });
   revalidatePath("/composer");
   revalidatePath("/calendar");
+  revalidatePath("/dashboard");
   redirect("/composer");
 }
 
@@ -94,14 +107,82 @@ export async function publishPostNowAction(input: z.infer<typeof PublishNowSchem
   return {};
 }
 
-export async function unschedulePostAction(postId: string): Promise<void> {
+export async function unschedulePostAction(postId: string): Promise<ScheduleResult> {
   const session = await verifySession();
   // GARDE SERVEUR (P1-2) dans unschedulePostForUser : un post entièrement PUBLIÉ n'est jamais
   // « repassable en brouillon » (double publication) — défense en profondeur, le bouton est déjà masqué.
   const result = await unschedulePostForUser(session.userId, postId);
-  if (result.error) return;
+  if (result.error) return result;
   revalidatePath(`/composer/${postId}`);
   revalidatePath("/calendar");
+  revalidatePath("/dashboard");
+  return {};
+}
+
+const RetrySchema = z.object({
+  postId: z.string().min(1),
+  timezone: z.string().default("Europe/Paris"),
+  /** Nouvelle date ; absente = publier maintenant. */
+  scheduledAtLocal: z.string().min(1).optional(),
+});
+
+/**
+ * Relance d'un post resté en échec (« Publier quand même » / « Choisir une date ») : repasse en brouillon
+ * puis repart, avec les mêmes contrôles que d'habitude. En UNE action serveur : une coupure réseau ne
+ * laisse pas le post entre les deux. Les réseaux déjà servis ne sont jamais republiés (unschedulePost).
+ */
+export async function retryPostAction(input: z.input<typeof RetrySchema>): Promise<ScheduleResult> {
+  const session = await verifySession();
+  const parsed = RetrySchema.safeParse(input);
+  if (!parsed.success) return { error: "Requête invalide." };
+  const { postId, timezone, scheduledAtLocal } = parsed.data;
+
+  const post = await db.post.findFirst({
+    where: { id: postId, userId: session.userId },
+    select: { status: true, postTargets: { select: { status: true } } },
+  });
+  if (!post) return { error: "Post introuvable." };
+  if (post.status === "DRAFT") return { error: "Ce post est déjà repassé en brouillon : ouvrez-le pour le programmer." };
+  if (post.postTargets.some((t) => isWaiting(t.status))) {
+    // Relancer enverrait aussi le réseau dont l'heure n'est pas encore venue.
+    return {
+      error: "Un autre réseau de ce post attend encore son heure : attendez son envoi, ou annulez la programmation pour tout relancer.",
+    };
+  }
+  // Date contrôlée AVANT de repasser en brouillon : une date refusée ne change rien au post.
+  if (scheduledAtLocal !== undefined && !(fromZonedTime(scheduledAtLocal, timezone).getTime() >= Date.now() + 60_000)) {
+    return { error: "La date de programmation doit être au moins 1 minute dans le futur." };
+  }
+
+  const reopened = await unschedulePostForUser(session.userId, postId);
+  if (reopened.error) return reopened;
+  const result =
+    scheduledAtLocal !== undefined
+      ? await schedulePostForUser(session.userId, postId, scheduledAtLocal, timezone)
+      : await publishPostNowForUser(session.userId, postId, timezone);
+
+  revalidatePath(`/composer/${postId}`);
+  revalidatePath("/calendar");
+  revalidatePath("/dashboard");
+  return result.error ? { error: `${result.error} Le post est repassé en brouillon.` } : {};
+}
+
+/** « C'est fait » : brouillon TikTok publié depuis l'app TikTok, à retirer de « TikTok à finaliser ». */
+export async function markTikTokFinalizedAction(targetId: string): Promise<ScheduleResult> {
+  const session = await verifySession();
+  const target = await db.postTarget.findFirst({
+    where: { id: targetId, platform: "TIKTOK", status: "SENT_TO_INBOX", post: { userId: session.userId } },
+    select: { id: true, postId: true, platformOptions: true },
+  });
+  if (!target) return { error: "Brouillon TikTok introuvable." };
+  await db.postTarget.update({
+    where: { id: target.id },
+    data: { platformOptions: withTikTokFinalized(target.platformOptions, new Date()) },
+  });
+  revalidatePath("/dashboard");
+  revalidatePath("/history");
+  revalidatePath(`/composer/${target.postId}`);
+  return {};
 }
 
 const RescheduleSchema = z.object({

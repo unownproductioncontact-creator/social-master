@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { FileVideo, ImageIcon, Copy, Check, X, ExternalLink, Moon } from "lucide-react";
+import { FileVideo, ImageIcon, Copy, Check, X, ExternalLink } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,13 +12,16 @@ import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { cn } from "@/lib/utils";
-import { suggestWakeTime } from "@/lib/schedule-window";
-import { localToDate, dateToLocal, cardQuietWindowFields, type TimedField } from "@/lib/bulk-ui";
 
 /** État d'une carte vidéo dans le lot. Piloté par le parent (BulkComposer). */
 export type BulkCardState = {
   /** Clé React stable (indépendante du mediaAssetId, réutilisé possible). */
   key: string;
+  /**
+   * Identifiant envoyé au serveur, gardé d'un essai à l'autre et au rechargement : une réponse perdue puis
+   * un renvoi retrouvent le post déjà créé au lieu d'en programmer un second (Post.bulkKey).
+   */
+  bulkKey: string;
   mediaAssetId: string;
   name: string;
   url: string;
@@ -34,8 +37,8 @@ export type BulkCardState = {
   instagramTime: string;
   youtubeTime: string;
   /**
-   * Vrai dès que l'utilisateur a édité un horaire de CETTE carte directement (saisie manuelle ou
-   * correctif « → 7h10 »). Protège la carte d'un écrasement silencieux quand « Heure de départ »
+   * Vrai dès que l'utilisateur a édité un horaire de CETTE carte directement (saisie
+   * manuelle). Protège la carte d'un écrasement silencieux quand « Heure de départ »
    * change ensuite (P2-6b) — remis à `false` par « Espacer les vidéos », qui écrase tout de toute
    * façon.
    */
@@ -46,31 +49,28 @@ export type BulkCardState = {
 
 export type BulkCardResult =
   | { status: "idle" }
-  | { status: "scheduled"; postId: string }
+  /** `earlier` : programmée par un envoi précédent, telle que la carte était à ce moment-là. */
+  | { status: "scheduled"; postId: string; earlier?: boolean }
   | { status: "failed"; message: string };
 
 export type TimingUiMode = "offset" | "simultaneous" | "custom";
 
-/** Petit encart ambre affiché sous un champ horaire tombant dans la fenêtre morte 23h-7h (P1-3). */
-function QuietWindowNotice({ disabled, onFix }: { disabled: boolean; onFix: () => void }) {
-  return (
-    <div className="flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11.5px] text-amber-700 dark:text-amber-400">
-      <Moon className="size-3.5 shrink-0" />
-      <span className="flex-1">Ne partira qu&rsquo;à ~7h05 (service en veille).</span>
-      <Button type="button" variant="outline" size="xs" disabled={disabled} onClick={onFix}>
-        → 7h10
-      </Button>
-    </div>
-  );
-}
+/** Réseaux de la publication en masse, chacun sur son compte principal (§44). */
+export type BulkNetwork = "tiktok" | "instagram" | "youtube";
+/** Compte utilisé sur chaque réseau (nom + connexion à refaire éventuelle) ; absent = non connecté. */
+export type BulkAccounts = Partial<Record<BulkNetwork, { name: string; warning: string | null }>>;
+
+const NETWORK_LABELS: Record<BulkNetwork, string> = {
+  tiktok: "TikTok",
+  instagram: "Instagram",
+  youtube: "YouTube (Short)",
+};
 
 export function BulkCard({
   card,
   index,
   timingMode,
-  tiktokConnected,
-  instagramConnected,
-  youtubeConnected,
+  accounts,
   disabled,
   timezone,
   onChange,
@@ -79,9 +79,7 @@ export function BulkCard({
   card: BulkCardState;
   index: number;
   timingMode: TimingUiMode;
-  tiktokConnected: boolean;
-  instagramConnected: boolean;
-  youtubeConnected: boolean;
+  accounts: BulkAccounts;
   disabled: boolean;
   /** Fuseau de l'utilisateur (User.timezone, replié sur Europe/Paris) — jamais celui du navigateur/runtime. */
   timezone: string;
@@ -105,26 +103,6 @@ export function BulkCard({
     } catch {
       setCopied(false);
     }
-  }
-
-  // Fenêtre morte 23h-7h (P1-3) : champs horaires de CETTE carte actuellement concernés.
-  const quietFields = isScheduled ? [] : cardQuietWindowFields(card, timingMode, timezone);
-  const quietByField = (field: TimedField["field"]) => quietFields.find((f) => f.field === field);
-
-  /**
-   * Applique suggestWakeTime au champ concerné et marque la carte comme éditée manuellement.
-   * ⚠️ Bug corrigé (lot D, signalé par la vague 1) : la branche par défaut routait TOUT champ non
-   * dateTime/tiktokTime vers instagramTime — routait donc youtubeTime dans instagramTime dès que ce
-   * 3e champ a été introduit. Chaque champ a désormais SA branche explicite.
-   */
-  function applyWakeTime(target: TimedField) {
-    const current = localToDate(target.value, timezone);
-    if (!current) return; // ne devrait pas arriver : le champ vient de cardQuietWindowFields (déjà valide)
-    const nextValue = dateToLocal(suggestWakeTime(current, timezone), timezone);
-    if (target.field === "dateTime") onChange({ dateTime: nextValue, timeTouched: true });
-    else if (target.field === "tiktokTime") onChange({ tiktokTime: nextValue, timeTouched: true });
-    else if (target.field === "instagramTime") onChange({ instagramTime: nextValue, timeTouched: true });
-    else onChange({ youtubeTime: nextValue, timeTouched: true });
   }
 
   return (
@@ -186,8 +164,12 @@ export function BulkCard({
         </div>
 
         {isScheduled ? (
-          <div className="flex items-center justify-between rounded-md bg-muted/50 px-3 py-2 text-[13.5px]">
-            <span className="text-muted-foreground">Cette vidéo est programmée.</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-[13.5px]">
+            <span className="text-muted-foreground">
+              {card.result.status === "scheduled" && card.result.earlier
+                ? "Déjà programmée par votre envoi précédent, pas en double. Si vous avez changé la légende ou l’heure depuis, modifiez le post."
+                : "Cette vidéo est programmée."}
+            </span>
             <Link
               href={`/composer/${card.result.status === "scheduled" ? card.result.postId : ""}`}
               className="inline-flex items-center gap-1 font-semibold text-primary underline-offset-4 hover:underline"
@@ -261,12 +243,6 @@ export function BulkCard({
                     onChange={(v) => onChange({ tiktokTime: v, timeTouched: true })}
                     timezone={timezone}
                   />
-                  {quietByField("tiktokTime") && (
-                    <QuietWindowNotice
-                      disabled={locked}
-                      onFix={() => applyWakeTime(quietByField("tiktokTime")!)}
-                    />
-                  )}
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor={`instagram-time-${card.key}`} className="text-xs font-semibold">
@@ -279,12 +255,6 @@ export function BulkCard({
                     onChange={(v) => onChange({ instagramTime: v, timeTouched: true })}
                     timezone={timezone}
                   />
-                  {quietByField("instagramTime") && (
-                    <QuietWindowNotice
-                      disabled={locked}
-                      onFix={() => applyWakeTime(quietByField("instagramTime")!)}
-                    />
-                  )}
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor={`youtube-time-${card.key}`} className="text-xs font-semibold">
@@ -297,12 +267,6 @@ export function BulkCard({
                     onChange={(v) => onChange({ youtubeTime: v, timeTouched: true })}
                     timezone={timezone}
                   />
-                  {quietByField("youtubeTime") && (
-                    <QuietWindowNotice
-                      disabled={locked}
-                      onFix={() => applyWakeTime(quietByField("youtubeTime")!)}
-                    />
-                  )}
                 </div>
               </div>
             ) : (
@@ -322,64 +286,41 @@ export function BulkCard({
                     {`TikTok à cette heure, Instagram 5 min après${card.platforms.youtube ? ", YouTube 10 min après" : ""}.`}
                   </p>
                 )}
-                {quietByField("dateTime") && (
-                  <QuietWindowNotice disabled={locked} onFix={() => applyWakeTime(quietByField("dateTime")!)} />
-                )}
               </div>
             )}
 
             {/* Plateformes (cochées par défaut si connectées, décochables indépendamment) */}
             <div className="space-y-2">
               <Label className="text-xs font-semibold">Plateformes</Label>
-              <div className="flex flex-wrap gap-4">
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id={`tiktok-${card.key}`}
-                    checked={card.platforms.tiktok}
-                    disabled={locked || !tiktokConnected}
-                    onCheckedChange={(checked) =>
-                      onChange({ platforms: { ...card.platforms, tiktok: checked === true } })
-                    }
-                  />
-                  <Label htmlFor={`tiktok-${card.key}`} className="text-[13.5px] font-normal">
-                    TikTok{" "}
-                    {!tiktokConnected && <span className="text-muted-foreground">(non connecté)</span>}
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id={`instagram-${card.key}`}
-                    checked={card.platforms.instagram}
-                    disabled={locked || !instagramConnected}
-                    onCheckedChange={(checked) =>
-                      onChange({ platforms: { ...card.platforms, instagram: checked === true } })
-                    }
-                  />
-                  <Label htmlFor={`instagram-${card.key}`} className="text-[13.5px] font-normal">
-                    Instagram{" "}
-                    {!instagramConnected && (
-                      <span className="text-muted-foreground">(non connecté)</span>
-                    )}
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id={`youtube-${card.key}`}
-                    checked={card.platforms.youtube}
-                    disabled={locked || !youtubeConnected || !card.isVideo}
-                    onCheckedChange={(checked) =>
-                      onChange({ platforms: { ...card.platforms, youtube: checked === true } })
-                    }
-                  />
-                  <Label htmlFor={`youtube-${card.key}`} className="text-[13.5px] font-normal">
-                    YouTube (Short){" "}
-                    {!youtubeConnected ? (
-                      <span className="text-muted-foreground">(non connecté)</span>
-                    ) : (
-                      !card.isVideo && <span className="text-muted-foreground">(vidéo requise)</span>
-                    )}
-                  </Label>
-                </div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:gap-4">
+                {(["tiktok", "instagram", "youtube"] as const).map((network) => {
+                  const account = accounts[network];
+                  // Un Short est une vidéo : jamais proposé sur une image.
+                  const needsVideo = network === "youtube" && !card.isVideo;
+                  return (
+                    <div key={network} className="flex items-center gap-2">
+                      <Checkbox
+                        id={`${network}-${card.key}`}
+                        checked={card.platforms[network]}
+                        disabled={locked || !account || needsVideo}
+                        onCheckedChange={(checked) =>
+                          onChange({ platforms: { ...card.platforms, [network]: checked === true } })
+                        }
+                      />
+                      <Label htmlFor={`${network}-${card.key}`} className="flex-wrap gap-1.5 text-[13.5px] font-normal">
+                        {NETWORK_LABELS[network]}
+                        <span className="text-muted-foreground">
+                          {!account ? "(non connecté)" : needsVideo ? "(vidéo requise)" : account.name}
+                        </span>
+                        {account?.warning && (
+                          <span className="text-[11.5px] font-semibold text-amber-700 dark:text-amber-400">
+                            à reconnecter
+                          </span>
+                        )}
+                      </Label>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </>

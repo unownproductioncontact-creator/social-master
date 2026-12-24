@@ -3,6 +3,7 @@ import { addMonths, addDays, startOfMonth, endOfMonth, format, parse, isValid } 
 import { fr } from "date-fns/locale";
 import { verifySession, getCurrentUser } from "@/lib/dal";
 import { db } from "@/lib/db";
+import { accountTagger } from "@/lib/account-view";
 import { MonthGrid } from "@/components/calendar/month-grid";
 import { buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -36,9 +37,15 @@ export default async function CalendarPage(props: PageProps<"/calendar">) {
       scheduledAt: { gte: addDays(rangeStart, -1), lte: addDays(rangeEnd, 1) },
       status: { not: "DRAFT" },
     },
-    include: { postTargets: { include: { socialAccount: { select: { label: true } } } } },
+    include: { postTargets: { include: { socialAccount: { select: { platform: true, username: true, label: true } } } } },
     orderBy: { scheduledAt: "asc" },
   });
+
+  const accounts = await db.socialAccount.findMany({
+    where: { userId: session.userId },
+    select: { platform: true },
+  });
+  const tagAccount = accountTagger(accounts);
 
   const calendarPosts = posts
     .filter((p) => p.scheduledAt != null)
@@ -51,7 +58,7 @@ export default async function CalendarPage(props: PageProps<"/calendar">) {
         id: t.id,
         platform: t.platform,
         scheduledAt: t.scheduledAt ?? p.scheduledAt!,
-        accountLabel: t.socialAccount.label,
+        accountLabel: tagAccount(t.socialAccount),
       })),
     }));
 
