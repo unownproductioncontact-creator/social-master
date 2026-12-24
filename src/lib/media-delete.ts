@@ -2,6 +2,7 @@ import { db } from "@/lib/db";
 import { deleteObject } from "@/lib/storage";
 import { objectKeysOfAsset } from "@/lib/media-keys";
 import { unschedulePost } from "@/lib/scheduler";
+import { closeFullyPublishedPost, sendingInProgressMessage } from "@/lib/post-service";
 import { thumbnailStillNeeded } from "@/lib/media-retention";
 
 /**
@@ -16,12 +17,15 @@ import { thumbnailStillNeeded } from "@/lib/media-retention";
  * supprime — mais on ne détruit QUE les posts pas-encore-publiés :
  *  - **SCHEDULED** → dé-programmé (annulation des jobs pg-boss via `unschedulePost`) puis supprimé ;
  *  - **DRAFT** → supprimé ;
+ *  - l'un ou l'autre avec une cible DÉJÀ PUBLIÉE (publié sur Instagram, Facebook reprogrammé) → CONSERVÉ :
+ *    seules ses cibles pas encore publiées sont retirées, il redevient un post publié ;
  *  - **PUBLISHED / PARTIALLY_PUBLISHED / FAILED** → CONSERVÉS pour l'historique. La suppression du
  *    MediaAsset détache simplement le média (PostMedia `onDelete: Cascade`) sans toucher au post :
  *    `platformPostId`/`platformPostUrl`/`publishedAt` et le lien d'analytics restent intacts.
  * Le contenu déjà publié sur les plateformes n'est jamais affecté (on n'agit que sur nos données).
  * Un post multi-médias non publié (carrousel brouillon/programmé) est supprimé en entier même si on
  * ne retire qu'un seul de ses médias (il ne pourrait de toute façon plus publier sans ce média).
+ * Envoi en cours avec ce média : refus, rien n'est modifié (le fichier est en train d'être lu).
  */
 export async function deleteMediaAssetForUser(
   userId: string,
@@ -29,31 +33,37 @@ export async function deleteMediaAssetForUser(
 ): Promise<{ error?: string }> {
   const asset = await db.mediaAsset.findUnique({
     where: { id: mediaAssetId },
-    include: { postMedia: { select: { postId: true } } },
+    include: {
+      postMedia: {
+        select: {
+          post: { select: { id: true, userId: true, status: true, postTargets: { select: { platform: true, status: true } } } },
+        },
+      },
+    },
   });
   if (!asset || asset.userId !== userId) {
     return { error: "Média introuvable." };
   }
 
-  const postIds = [...new Set(asset.postMedia.map((pm) => pm.postId))];
-  for (const postId of postIds) {
-    const post = await db.post.findUnique({
-      where: { id: postId },
-      select: { status: true, userId: true },
-    });
-    if (!post || post.userId !== userId) continue;
+  const posts = asset.postMedia.map((pm) => pm.post).filter((p) => p.userId === userId);
+  const sending = posts.flatMap((p) => p.postTargets).find((t) => t.status === "PROCESSING");
+  if (sending) return { error: sendingInProgressMessage(sending.platform) };
+
+  for (const post of posts) {
     // Posts déjà publiés / en échec : on n'y touche pas — le média sera détaché par la cascade lors
     // du delete du MediaAsset, l'historique du post est préservé.
     if (post.status !== "DRAFT" && post.status !== "SCHEDULED") continue;
-    if (post.status === "SCHEDULED") {
+    if (post.status === "SCHEDULED" || post.postTargets.some((t) => t.status === "PLATFORM_SCHEDULED")) {
       // Annule les jobs pg-boss WAITING/ACTIVE (et une vidéo programmée chez YouTube, §38) avant suppression.
       try {
-        await unschedulePost(postId);
+        await unschedulePost(post.id);
       } catch (err) {
         return { error: err instanceof Error ? err.message : "Annulation de la programmation impossible." };
       }
     }
-    await db.post.delete({ where: { id: postId } });
+    // Relu en base : l'annulation a pu constater qu'une vidéo YouTube était déjà publique.
+    await db.postTarget.deleteMany({ where: { postId: post.id, status: { notIn: ["PUBLISHED", "SENT_TO_INBOX"] } } });
+    if (!(await closeFullyPublishedPost(post.id))) await db.post.delete({ where: { id: post.id } });
   }
 
   // Base d'abord (la cascade MediaAsset→PostMedia détache les posts conservés), R2 ensuite en

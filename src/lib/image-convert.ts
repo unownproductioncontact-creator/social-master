@@ -12,6 +12,8 @@ import { convertedJpegKey } from "@/lib/media-keys";
  */
 export async function ensureJpegVersion(storageKey: string, mimeType: string): Promise<string> {
   if (mimeType === "image/jpeg") return storageKey;
+  // Le fichier est chargé entier en mémoire : une vidéo prise pour une photo ferait tomber le service.
+  if (!mimeType.startsWith("image/")) throw new Error(`Conversion en JPEG impossible : ce média n'est pas une image (${mimeType}).`);
 
   const convertedKey = convertedJpegKey(storageKey);
   if (await objectExists(convertedKey)) return convertedKey;
