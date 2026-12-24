@@ -181,7 +181,7 @@ export default async function DashboardPage() {
         )}
       </div>
 
-      <div className="grid items-start gap-3 lg:grid-cols-[1.45fr_1fr]">
+      <div className="grid items-start gap-3 grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
         <div className="flex flex-col gap-3">
           <UpcomingPostsCard posts={upcomingCards} now={now} timezone={timezone} />
           <TikTokToFinishCard

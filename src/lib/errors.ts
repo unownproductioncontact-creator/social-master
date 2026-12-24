@@ -62,7 +62,7 @@ export class UnverifiedPublishError extends Error {
 
 export class LateNotPublishedError extends Error {
   constructor() {
-    super("Heure prévue dépassée de plus de 3 h : pas publié. Vérifiez puis choisissez « Publier maintenant » ou une nouvelle date.");
+    super("Heure prévue dépassée de plus de 3 h : pas publié. Vérifiez, puis publiez-le quand même ou choisissez une nouvelle date.");
     this.name = "LateNotPublishedError";
   }
 }

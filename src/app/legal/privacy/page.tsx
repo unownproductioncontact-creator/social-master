@@ -68,7 +68,7 @@ export default function PrivacyPage() {
       </ul>
       <p>
         Aucune donnée n’est vendue, louée ou partagée avec des tiers à des fins publicitaires ou commerciales, ni
-        utilisée pour entraîner des modèles d’intelligence artificielle.
+        utilisée par le Service pour entraîner des modèles d’intelligence artificielle.
       </p>
 
       <h2>3. Jetons d’accès</h2>

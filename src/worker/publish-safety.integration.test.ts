@@ -326,7 +326,7 @@ describe("début de job", () => {
     expect(await read(late.targetId)).toMatchObject({
       status: "FAILED",
       errorCode: "late_not_published",
-      errorMessage: "Heure prévue dépassée de plus de 3 h : pas publié. Vérifiez puis choisissez « Publier maintenant » ou une nouvelle date.",
+      errorMessage: "Heure prévue dépassée de plus de 3 h : pas publié. Vérifiez, puis publiez-le quand même ou choisissez une nouvelle date.",
     });
     expect(notifyTelegram).toHaveBeenCalledWith(expect.stringMatching(/Instagram — @compte_instagram[\s\S]*Ils ont tout raflé/), { userId });
 
