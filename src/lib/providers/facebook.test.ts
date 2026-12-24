@@ -106,7 +106,7 @@ describe("connexion", () => {
       url.includes("/me/accounts")
         ? res({
             data: [
-              { id: 61595709500373, name: "Pokemoha", access_token: "page_tok", tasks: ["CREATE_CONTENT", "MANAGE"], picture: { data: { url: "https://p/1.jpg" } } },
+              { id: 10000000000373, name: "Pokemoha", access_token: "page_tok", tasks: ["CREATE_CONTENT", "MANAGE"], picture: { data: { url: "https://p/1.jpg" } } },
               { id: "2", name: "Lecture seule", access_token: "t2", tasks: ["ANALYZE"] },
               { id: "3", name: "Sans jeton" },
             ],
@@ -115,7 +115,7 @@ describe("connexion", () => {
     );
     const pages = await fetchManagedPages("user_tok");
     expect(pages).toEqual([
-      { id: "61595709500373", name: "Pokemoha", accessToken: "page_tok", tasks: ["CREATE_CONTENT", "MANAGE"], pictureUrl: "https://p/1.jpg" },
+      { id: "10000000000373", name: "Pokemoha", accessToken: "page_tok", tasks: ["CREATE_CONTENT", "MANAGE"], pictureUrl: "https://p/1.jpg" },
       { id: "2", name: "Lecture seule", accessToken: "t2", tasks: ["ANALYZE"], pictureUrl: undefined },
     ]);
     expect(pages.filter(canPublishOnPage).map((p) => p.name)).toEqual(["Pokemoha"]);
@@ -129,12 +129,12 @@ describe("connexion", () => {
         data: {
           granular_scopes: [
             { scope: "pages_show_list", target_ids: ["999"] },
-            { scope: "pages_manage_posts", target_ids: ["1403076009555013", 1403076009555013, "42"] },
+            { scope: "pages_manage_posts", target_ids: ["1000000000000013", 1000000000000013, "42"] },
           ],
         },
       })
     );
-    expect(await fetchGrantedPageIds("user_tok")).toEqual(["1403076009555013", "42"]);
+    expect(await fetchGrantedPageIds("user_tok")).toEqual(["1000000000000013", "42"]);
     const u = new URL(calls[0].url);
     expect(u.pathname).toBe("/v25.0/debug_token");
     expect(u.searchParams.get("input_token")).toBe("user_tok");
@@ -152,13 +152,13 @@ describe("connexion", () => {
 
   it("Pages lues une à une : jeton de Page compris, sans jeton → ignorée", async () => {
     mockFetch((url) =>
-      url.includes("/1403076009555013?")
-        ? res({ id: "1403076009555013", name: "Pokemoha", access_token: "page_tok", picture: { data: { url: "https://p/1.jpg" } } })
+      url.includes("/1000000000000013?")
+        ? res({ id: "1000000000000013", name: "Pokemoha", access_token: "page_tok", picture: { data: { url: "https://p/1.jpg" } } })
         : res({ id: "42", name: "Sans droit" })
     );
-    const pages = await fetchPagesByIds(["1403076009555013", "42"], "user_tok");
+    const pages = await fetchPagesByIds(["1000000000000013", "42"], "user_tok");
     expect(pages).toEqual([
-      { id: "1403076009555013", name: "Pokemoha", accessToken: "page_tok", tasks: [], pictureUrl: "https://p/1.jpg" },
+      { id: "1000000000000013", name: "Pokemoha", accessToken: "page_tok", tasks: [], pictureUrl: "https://p/1.jpg" },
     ]);
     expect(pages.filter(canPublishOnPage)).toHaveLength(1);
     const u = new URL(calls[0].url);

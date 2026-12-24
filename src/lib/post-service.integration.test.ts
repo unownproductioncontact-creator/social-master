@@ -140,6 +140,7 @@ describe("programmation et annulation", () => {
     const done = await seed("PUBLISHED", [{ platform: "INSTAGRAM", status: "PUBLISHED" }]);
     expect((await service.schedulePostForUser(userId, done, inHours(5), TZ)).error).toMatch(/déjà publié/);
     expect((await service.publishPostNowForUser(userId, done, TZ)).error).toMatch(/déjà publié/);
+    expect((await service.saveDraftPatchForUser(userId, { postId: done, caption: "Autre" })).error).toMatch(/déjà publié/);
     expect(await db.publishJob.count({ where: { postTarget: { post: { userId } } } })).toBe(0);
   });
 

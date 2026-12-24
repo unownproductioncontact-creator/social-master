@@ -150,6 +150,9 @@ export async function saveDraftForUser(userId: string, input: SavePostInput): Pr
   if (data.postId && (!existingPost || existingPost.userId !== userId)) {
     return { error: "Post introuvable." };
   }
+  if (existingPost?.status === "PUBLISHED") {
+    return { error: "Ce post est déjà publié : il ne se modifie plus. Créez un nouveau post." };
+  }
   if (existingPost && existingPost.status !== "DRAFT") {
     return { error: "Annulez d'abord la programmation avant de modifier ce post." };
   }
