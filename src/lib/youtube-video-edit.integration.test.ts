@@ -404,4 +404,13 @@ describe("vidéos de la chaîne", () => {
       ["notLinked01", undefined],
     ]);
   });
+
+  it("sans chaîne précisée : la chaîne principale choisie, pas la plus ancienne", async () => {
+    vi.mocked(listYouTubeChannelVideos).mockResolvedValue([]);
+    const chosen = await db.socialAccount.create({
+      data: { userId, platform: "YOUTUBE", platformAccountId: `chosen_${userId}`, username: "Choisie", accessTokenEnc: "x", isPrincipal: true },
+    });
+    expect((await listYouTubeVideosForUser(userId, 10)).channel).toBe("Choisie");
+    await db.socialAccount.delete({ where: { id: chosen.id } });
+  });
 });

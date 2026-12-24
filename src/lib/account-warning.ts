@@ -1,12 +1,16 @@
 import { accountFullName, platformName } from "@/lib/social-accounts";
 
 /**
- * Phrase à montrer quand on programme sur un compte qui ne marchera sans doute pas (connexion à refaire),
- * null si le compte est actif. On avertit, on ne bloque jamais : le compte peut être reconnecté d'ici là.
+ * Avertissement à montrer quand on programme sur un compte à reconnecter. On prévient sans jamais bloquer :
+ * le compte peut être réparé d'ici l'heure prévue. null = rien à signaler.
  */
-export function accountWarning(account: { status: string; platform: string; username: string; label?: string | null }): string | null {
+export function accountWarning(account: {
+  status: string;
+  platform: string;
+  username: string;
+  label?: string | null;
+}): string | null {
   if (account.status === "ACTIVE") return null;
-  const network = platformName(account.platform);
-  const name = accountFullName({ platform: account.platform, username: account.username, label: account.label ?? null });
-  return `Le compte ${network} ${name} doit être reconnecté (Connexions → ${network} → « Reconnecter ») : sans cela, la publication risque d'échouer.`;
+  const name = accountFullName({ ...account, label: account.label ?? null });
+  return `${platformName(account.platform)} : le compte ${name} est à reconnecter, la publication risque d'échouer. Allez dans Connexions → « Reconnecter ».`;
 }

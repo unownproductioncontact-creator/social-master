@@ -34,6 +34,15 @@ export async function GET(req: NextRequest) {
 
   try {
     const token = await exchangeTikTokCode(code);
+    // TikTok laisse refuser chaque accès séparément : sans celui-ci, aucun brouillon ne peut être déposé.
+    const scopes = (token.scope ?? "").split(",").filter(Boolean);
+    if (scopes.length > 0 && !scopes.includes("video.upload")) {
+      return redirectToConnections(
+        req,
+        "error",
+        "Autorisation de déposer des vidéos non accordée : recommencez en laissant tous les accès activés sur l'écran de TikTok."
+      );
+    }
     const profile = await fetchTikTokUserInfo(token.access_token);
 
     // creator_info est facultatif ici (juste pour pré-remplir les métadonnées) : ne bloque pas la connexion s'il échoue.
@@ -66,7 +75,7 @@ export async function GET(req: NextRequest) {
       refreshTokenEnc,
       tokenExpiresAt: new Date(now + token.expires_in * 1000),
       refreshExpiresAt: new Date(now + token.refresh_expires_in * 1000),
-      grantedScopes: token.scope.split(","),
+      grantedScopes: scopes,
       status: "ACTIVE" as const,
       lastCheckedAt: new Date(),
       metadata: creatorInfo ? { creatorInfo } : {},

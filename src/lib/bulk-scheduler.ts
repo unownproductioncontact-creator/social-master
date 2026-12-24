@@ -239,7 +239,7 @@ async function precheckTikTokWindow(
   // Le plafond de 5 brouillons / 24 h est PAR compte TikTok : on compte celui que vise le lot, le principal (§44).
   const tiktokAccount = await db.socialAccount.findFirst({
     where: { userId, platform: "TIKTOK" },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    orderBy: [{ isPrincipal: "desc" }, { createdAt: "asc" }, { id: "asc" }],
     select: { id: true },
   });
   const existing = await getTikTokDraftEventTimes(
@@ -503,7 +503,7 @@ export async function scheduleManyPosts(
   if (igTargetsInBatch > 0) {
     const igAccount = await db.socialAccount.findFirst({
       where: { userId, platform: "INSTAGRAM" },
-      orderBy: [{ createdAt: "asc" }, { id: "asc" }], // compte principal (§44)
+      orderBy: [{ isPrincipal: "desc" }, { createdAt: "asc" }, { id: "asc" }], // compte principal (§44)
     });
     if (igAccount) {
       const snapshot = await getInstagramQuotaSnapshot(igAccount.id);

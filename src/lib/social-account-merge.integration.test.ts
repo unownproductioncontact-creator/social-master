@@ -52,6 +52,8 @@ describe("mergeReplacedTikTokAccount", () => {
     const story = await account("story", "Pokemon Story", "ACTIVE", "2026-12-19T11:45:00Z");
     const past = await target(old.id, "SENT_TO_INBOX");
     const planned = await target(current.id, "PENDING");
+    // La nouvelle ligne avait été choisie comme principale : le choix ne doit pas disparaître avec elle.
+    await db.socialAccount.update({ where: { id: current.id }, data: { isPrincipal: true } });
     const other = await target(story.id, "PENDING");
 
     expect(await mergeReplacedTikTokAccount(userId, old.id)).toEqual({ movedTargets: 1 });
@@ -65,6 +67,7 @@ describe("mergeReplacedTikTokAccount", () => {
       label: "Pokemoha",
       accessTokenEnc: "access-new",
       refreshTokenEnc: "refresh-new",
+      isPrincipal: true,
     });
     expect(principalAccount(accounts, "TIKTOK")?.id).toBe(old.id);
 

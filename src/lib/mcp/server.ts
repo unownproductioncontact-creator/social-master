@@ -1162,7 +1162,7 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
     async ({ account: accountRef }) => {
       const igAccounts = await db.socialAccount.findMany({
         where: { userId, platform: "INSTAGRAM" },
-        select: { id: true, platform: true, username: true, label: true, createdAt: true, status: true, grantedScopes: true },
+        select: { id: true, platform: true, username: true, label: true, isPrincipal: true, createdAt: true, status: true, grantedScopes: true },
       });
       const account = accountRef ? matchAccountRef(igAccounts, "INSTAGRAM", accountRef) : accountsOf(igAccounts, "INSTAGRAM")[0];
       if (!account) {

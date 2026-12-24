@@ -230,9 +230,10 @@ describe("publication sur la Page", () => {
 });
 
 describe("un compte Facebook n'est jamais traité comme TikTok", () => {
-  it("rafraîchissement quotidien : rien à faire, le compte reste actif", async () => {
+  it("contrôle quotidien : simple lecture de la Page, le compte reste actif", async () => {
     vi.mocked(freshTikTokAccessToken).mockClear();
     await runTokenRefresh();
+    expect(fb.fetchFacebookPage).toHaveBeenCalledWith(`page_${userId}`, "page_tok");
     expect(freshTikTokAccessToken).not.toHaveBeenCalledWith(expect.objectContaining({ id: accountId }), expect.anything());
     expect((await db.socialAccount.findUniqueOrThrow({ where: { id: accountId } })).status).toBe("ACTIVE");
   });
@@ -243,8 +244,15 @@ describe("un compte Facebook n'est jamais traité comme TikTok", () => {
     expect(fb.fetchFacebookPage).toHaveBeenCalledWith(`page_${userId}`, "page_tok");
     expect((await db.socialAccount.findUniqueOrThrow({ where: { id: accountId } })).status).toBe("ACTIVE");
 
-    vi.mocked(fb.fetchFacebookPage).mockRejectedValueOnce(new Error("Facebook page a échoué (400): {}"));
-    await checkSocialAccountHealth(accountId);
+    // Panne de Facebook : on ne touche pas au compte. (Avant, toute erreur le déclarait coupé.)
+    vi.mocked(fb.fetchFacebookPage).mockRejectedValueOnce(new Error("Facebook page a échoué (503): {}"));
+    expect(await checkSocialAccountHealth(accountId)).toMatchObject({ ok: false, message: expect.stringMatching(/réessayez/) });
+    expect((await db.socialAccount.findUniqueOrThrow({ where: { id: accountId } })).status).toBe("ACTIVE");
+
+    vi.mocked(fb.fetchFacebookPage).mockRejectedValueOnce(
+      new Error('Facebook page a échoué (400): {"error":{"message":"Session expired","type":"OAuthException","code":190}}')
+    );
+    expect(await checkSocialAccountHealth(accountId)).toMatchObject({ ok: false, message: expect.stringMatching(/reconnectez votre Page/) });
     expect((await db.socialAccount.findUniqueOrThrow({ where: { id: accountId } })).status).toBe("NEEDS_REAUTH");
     await db.socialAccount.update({ where: { id: accountId }, data: { status: "ACTIVE" } });
   });

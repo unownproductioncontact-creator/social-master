@@ -3,47 +3,55 @@
 import { revalidatePath } from "next/cache";
 import { verifySession } from "@/lib/dal";
 import { db } from "@/lib/db";
-import { checkSocialAccountHealth } from "@/lib/social-account-health";
+import { disconnectAccountForUser } from "@/lib/social-account-disconnect";
+import { checkSocialAccountHealth, type HealthResult } from "@/lib/social-account-health";
 import { cleanAccountLabel } from "@/lib/social-accounts";
 import { mergeReplacedTikTokAccount } from "@/lib/social-account-merge";
 
-export async function verifySocialAccount(accountId: string): Promise<void> {
+/** « Vérifier » : renvoie le résultat, affiché tout de suite par le bouton. */
+export async function verifySocialAccount(accountId: string): Promise<HealthResult> {
   const session = await verifySession();
 
   const account = await db.socialAccount.findUnique({ where: { id: accountId } });
-  if (!account || account.userId !== session.userId) return;
+  if (!account || account.userId !== session.userId) return { ok: false, message: "Compte introuvable." };
 
-  await checkSocialAccountHealth(accountId);
+  const result = await checkSocialAccountHealth(accountId);
   revalidatePath("/connections");
+  return result;
 }
 
 /**
- * Déconnecte (supprime en cascade) un compte social. Renvoie `{ error?: string }` — contrat attendu
- * par `ConfirmDeleteButton.onConfirm` (voir confirm-delete-button.tsx) quand l'action est liée via
- * `.bind(null, accountId)`. Comportement métier inchangé : suppression + revalidation de /connections.
+ * Compte utilisé quand un post n'en précise pas (publication en masse comprise). Un seul par réseau :
+ * l'ancien choix est retiré dans la même transaction.
  */
-export async function disconnectSocialAccount(accountId: string): Promise<{ error?: string }> {
+export async function setPrincipalAccount(accountId: string): Promise<void> {
   const session = await verifySession();
-
   const account = await db.socialAccount.findUnique({ where: { id: accountId } });
-  if (!account || account.userId !== session.userId) {
-    return { error: "Compte introuvable." };
-  }
+  if (!account || account.userId !== session.userId) return;
 
-  await db.socialAccount.delete({ where: { id: accountId } });
-
-  await db.activityLog.create({
-    data: {
-      userId: session.userId,
-      entityType: "SocialAccount",
-      entityId: accountId,
-      action: `${account.platform.toLowerCase()}_disconnected`,
-      detail: { username: account.username },
-    },
-  });
-
+  await db.$transaction([
+    db.socialAccount.updateMany({
+      where: { userId: session.userId, platform: account.platform, id: { not: accountId }, isPrincipal: true },
+      data: { isPrincipal: false },
+    }),
+    db.socialAccount.update({ where: { id: accountId }, data: { isPrincipal: true } }),
+  ]);
   revalidatePath("/connections");
-  return {};
+  revalidatePath("/composer");
+}
+
+/**
+ * Déconnecte un compte : annule d'abord ses publications à venir (y compris chez YouTube), puis le supprime.
+ * Renvoie `{ error?: string }` — contrat attendu par `ConfirmDeleteButton.onConfirm`. `announced` : nombre de
+ * publications programmées annoncé dans la confirmation (la page a pu rester ouverte longtemps).
+ */
+export async function disconnectSocialAccount(accountId: string, announced: number): Promise<{ error?: string }> {
+  const session = await verifySession();
+  const result = await disconnectAccountForUser(session.userId, accountId, announced);
+  revalidatePath("/connections");
+  revalidatePath("/calendar");
+  revalidatePath("/composer");
+  return result;
 }
 
 /**
