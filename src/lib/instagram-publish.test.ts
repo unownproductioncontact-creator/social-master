@@ -43,6 +43,17 @@ describe("deliverInstagram", () => {
     expect(d.status).not.toHaveBeenCalled();
   });
 
+  it("reprise, refus net : il ne dit rien de la première demande, le statut du conteneur tranche", async () => {
+    const refusal = new Error('Graph API Instagram échouée (400): {"error":{"code":24}}');
+    const resume = (after: () => Promise<string>) => {
+      const status = vi.fn(after).mockResolvedValueOnce("FINISHED");
+      return deliverInstagram(deps({ existing: "vieux", status, publish: vi.fn(async () => Promise.reject(refusal)) }).d);
+    };
+    await expect(resume(async () => "PUBLISHED")).resolves.toEqual({ id: "retrouvé", permalink: "https://ig/r" });
+    await expect(resume(async () => "FINISHED")).rejects.toBe(refusal);
+    await expect(resume(async () => Promise.reject(new Error("500")))).rejects.toBeInstanceOf(UnverifiedPublishError);
+  });
+
   it("heure trop dépassée : un conteneur prêt n'est pas publié", async () => {
     const { d, order } = deps({
       existing: "vieux",

@@ -49,8 +49,12 @@ export async function deliverInstagram(deps: InstagramDeliveryDeps): Promise<Ins
   try {
     return await deps.publish(containerId);
   } catch (err) {
-    if (isClearRefusal(err)) throw err;
-    if ((await deps.status(containerId).catch(() => null)) === "PUBLISHED") return find();
+    const refused = isClearRefusal(err);
+    // À la reprise, un refus ne dit rien de la première demande : elle a pu publier ce conteneur.
+    if (refused && containerId !== deps.existing) throw err;
+    const status = await deps.status(containerId).catch(() => null);
+    if (status === "PUBLISHED") return find();
+    if (refused && status) throw err;
     throw new UnverifiedPublishError(err instanceof Error ? err.message : String(err), true);
   }
 }

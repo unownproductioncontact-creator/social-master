@@ -7,6 +7,8 @@ import { mediaUrlDelivery, tiktokVideoDelivery, youtubeDelivery, type DeliveryPa
 import { ensureJpegVersion } from "@/lib/image-convert";
 import {
   classifyPublishError,
+  FacebookPublishFailedError,
+  FacebookStillProcessingError,
   InstagramQuotaError,
   isClearRefusal,
   isTooLate,
@@ -97,6 +99,18 @@ async function recordDelivery(postTargetId: string, data: Prisma.PostTargetUpdat
     return count > 0;
   } catch (err) {
     throw new UnverifiedPublishError(`en ligne, mais pas enregistré (${err instanceof Error ? err.message : String(err)})`, true);
+  }
+}
+
+/**
+ * Appel fait alors qu'une demande de publication est déjà partie : son échec laisse un doute (on revérifie,
+ * l'utilisateur vérifie en dernier recours), sauf si l'erreur est `conclusive`.
+ */
+async function whileInDoubt<T>(call: () => Promise<T>, conclusive: (err: unknown) => boolean = () => false): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    throw conclusive(err) ? err : new UnverifiedPublishError(err instanceof Error ? err.message : String(err), true);
   }
 }
 
@@ -361,7 +375,9 @@ async function processTarget(postTargetId: string, idempotencyKey: string): Prom
     if (!target.socialAccount.refreshTokenEnc) {
       throw new Error("invalid_grant: aucun jeton de rafraîchissement YouTube stocké (reconnexion requise).");
     }
-    const refreshed = await refreshYouTubeAccessToken(decryptToken(target.socialAccount.refreshTokenEnc));
+    const refreshToken = decryptToken(target.socialAccount.refreshTokenEnc);
+    // Avec une trace, la vidéo est peut-être déjà chez YouTube : ce n'est pas qu'un problème de connexion.
+    const refreshed = await whileInDoubt(() => refreshYouTubeAccessToken(refreshToken), () => !trace);
     const now = Date.now();
     await db.socialAccount.update({
       where: { id: target.socialAccountId },
@@ -507,9 +523,9 @@ async function processTarget(postTargetId: string, idempotencyKey: string): Prom
               upload: (videoId: string) => uploadFacebookReelFromUrl(videoId, accessToken, fileUrl),
               finish: (videoId: string) => {
                 refuseIfLate();
-                return finishFacebookReel(pageId, accessToken, videoId, caption);
+                return whileInDoubt(() => finishFacebookReel(pageId, accessToken, videoId, caption), isClearRefusal);
               },
-              alreadyPublishing: (videoId: string) => facebookReelPublishRequested(videoId, accessToken),
+              alreadyPublishing: (videoId: string) => whileInDoubt(() => facebookReelPublishRequested(videoId, accessToken)),
             }
           : {}),
         save: async (progress) => {
@@ -525,7 +541,12 @@ async function processTarget(postTargetId: string, idempotencyKey: string): Prom
             throw err;
           }
         },
-        waitUntilPublished: (videoId) => waitForFacebookVideo(videoId, accessToken, isReel ? "reel" : "video"),
+        // Publication demandée : seul le refus de la vidéo par Facebook est un échec sûr.
+        waitUntilPublished: (videoId) =>
+          whileInDoubt(
+            () => waitForFacebookVideo(videoId, accessToken, isReel ? "reel" : "video"),
+            (err) => err instanceof FacebookPublishFailedError || err instanceof FacebookStillProcessingError
+          ),
       });
     } else {
       const imageUrls = await Promise.all(
@@ -575,10 +596,16 @@ async function processTarget(postTargetId: string, idempotencyKey: string): Prom
         return startTikTokDraftPhoto(accessToken, urls);
       },
       savePublishId: async (publishId) => {
-        await db.postTarget.update({
-          where: { id: postTargetId },
-          data: { tiktokPublishId: publishId, tiktokUploadedAt: publishId ? new Date() : null },
-        });
+        try {
+          await db.postTarget.update({
+            where: { id: postTargetId },
+            data: { tiktokPublishId: publishId, tiktokUploadedAt: publishId ? new Date() : null },
+          });
+        } catch (err) {
+          // Brouillon chez TikTok mais identifiant perdu : plus rien à suivre, et surtout pas de second envoi.
+          if (publishId) throw new UnverifiedPublishError(err instanceof Error ? err.message : String(err), false);
+          throw err;
+        }
       },
       waitForInbox: async (publishId) => {
         ({ uploadedBytes: receivedBytes } = await waitForTikTokInbox(accessToken, publishId));

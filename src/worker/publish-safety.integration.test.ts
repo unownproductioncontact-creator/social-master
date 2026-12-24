@@ -42,13 +42,22 @@ vi.mock("@/lib/providers/tiktok", async (importOriginal) => {
 const { db } = await import("@/lib/db");
 const { handlePublishBatch, markFailure } = await import("@/worker/publish-job");
 const { notifyTelegram } = await import("@/lib/telegram");
+const { classifyPublishError, FacebookStillProcessingError } = await import("@/lib/errors");
 
 const TEST_EMAIL = "vitest-publish-safety@test.local";
 const HOUR = 3_600_000;
 const SESSION = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=secret-session";
 
 type Platform = "INSTAGRAM" | "YOUTUBE" | "FACEBOOK" | "TIKTOK";
-type ContentType = "REEL" | "STORY" | "YOUTUBE_SHORT" | "FACEBOOK_PHOTO" | "FACEBOOK_PHOTOS" | "FACEBOOK_VIDEO" | "TIKTOK_PHOTO";
+type ContentType =
+  | "REEL"
+  | "STORY"
+  | "YOUTUBE_SHORT"
+  | "FACEBOOK_PHOTO"
+  | "FACEBOOK_PHOTOS"
+  | "FACEBOOK_VIDEO"
+  | "FACEBOOK_REEL"
+  | "TIKTOK_PHOTO";
 
 let userId: string;
 const accounts = {} as Record<Platform, string>;
@@ -399,6 +408,16 @@ describe("YouTube", () => {
     expect((await read(dead.targetId)).platformPostId).toBe("vid3");
   });
 
+  it("connexion refusée pendant la vérification d'un envoi : « à vérifier », pas un simple problème de compte", async () => {
+    const trace = { kind: "youtube", session: `enc:${Buffer.from(SESSION).toString("base64")}`, startedAt: new Date().toISOString(), publishAt: null };
+    const t = await seed("YOUTUBE", "YOUTUBE_SHORT", { trace });
+    platforms(() => ({ status: 400, json: { error: "invalid_grant" } }));
+    expect(await run(t, 1)).toBe("failed");
+    expect(await read(t.targetId)).toMatchObject({ status: "PROCESSING", errorCode: "publish_unverified", publishTrace: trace });
+    expect(await run(t, 3)).toBe("deadletter");
+    expect(await read(t.targetId)).toMatchObject({ status: "FAILED", errorCode: "check_before_retry" });
+  });
+
   it("post supprimé pendant l'envoi : la vidéo programmée est supprimée chez YouTube, elle ne sortira pas seule", async () => {
     const t = await seed("YOUTUBE", "YOUTUBE_SHORT", { scheduledAt: new Date(Date.now() + 5 * HOUR) });
     let removed: Promise<unknown> | undefined;
@@ -456,7 +475,44 @@ describe("Facebook : photos et vidéo classique, impossibles à vérifier après
   });
 });
 
+describe("Facebook : Reel dont la publication a été demandée", () => {
+  const reel = (status: () => Answer) =>
+    platforms((url, method, body) => {
+      if (url.includes("rupload")) return { json: { success: true } };
+      if (body.includes("upload_phase=start")) return { json: { video_id: "v1" } };
+      if (body.includes("upload_phase=finish")) return "lost";
+      return method === "GET" ? status() : { status: 500, json: {} };
+    });
+
+  it("réponse perdue puis statut illisible ou connexion refusée : « à vérifier », jamais un échec ordinaire", async () => {
+    for (const status of [500, 400]) {
+      const t = await seed("FACEBOOK", "FACEBOOK_REEL");
+      reel(() => ({ status, json: { error: { message: "x", code: status === 400 ? 190 : 2 } } }));
+      expect([await run(t), await run(t, 1), await run(t, 3)]).toEqual(["failed", "failed", "deadletter"]);
+      expect(await read(t.targetId)).toMatchObject({ status: "FAILED", errorCode: "check_before_retry" });
+    }
+    expect(sent("/video_reels").filter((c) => String(c.body).includes("upload_phase=start"))).toHaveLength(2);
+  });
+
+  it("toujours en traitement à la dernière tentative : la vidéo va sortir, donc « à vérifier »", () => {
+    const err = new FacebookStillProcessingError("v1");
+    expect(classifyPublishError("FACEBOOK", err, false).code).toBe("fb_processing");
+    expect(classifyPublishError("FACEBOOK", err, true)).toMatchObject({ errorClass: "content_rejected", code: "check_before_retry" });
+  });
+});
+
 describe("TikTok et file d'attente", () => {
+  it("brouillon transmis mais identifiant perdu (accroc de base) : pas de second brouillon", async () => {
+    const t = await seed("TIKTOK", "TIKTOK_PHOTO", { media: [png] });
+    platforms((url) => ({ json: { data: url.includes("status/fetch") ? { status: "SEND_TO_USER_INBOX" } : { publish_id: "pub" }, error: { code: "ok" } } }));
+    const update = vi.spyOn(db.postTarget, "update").mockRejectedValueOnce(new Error("connexion perdue"));
+    expect(await run(t)).toBe("deadletter");
+    update.mockRestore();
+    expect(await run(t, 1)).toBe("completed");
+    expect(sent("content/init")).toHaveLength(1);
+    expect(await read(t.targetId)).toMatchObject({ status: "FAILED", errorCode: "check_before_retry" });
+  });
+
   it("photos PNG : converties en JPEG avant d'être confiées à TikTok", async () => {
     const t = await seed("TIKTOK", "TIKTOK_PHOTO", { media: [png] });
     platforms((url) => ({ json: { data: url.includes("status/fetch") ? { status: "SEND_TO_USER_INBOX" } : { publish_id: "pub" }, error: { code: "ok" } } }));
