@@ -258,6 +258,15 @@ describe("modifier une vidéo publiée", () => {
     expect(await getYouTubeVideoForUser(userId, { postId })).toMatchObject({ video: { id: "vid_pub_003" }, targetStatus: "PUBLISHED" });
   });
 
+  it("vidéo sans langue : la modification envoie celle réglée sur la chaîne (§47)", async () => {
+    await db.socialAccount.update({ where: { id: youtubeAccountId }, data: { videoLanguage: "fr" } });
+    vi.mocked(fetchYouTubeVideoDetails).mockResolvedValue(details({ id: "sansLangue1", defaultAudioLanguage: undefined }));
+    vi.mocked(updateYouTubeVideo).mockImplementation(async (_t, _p, body) => body);
+    await updateYouTubeVideoForUser(userId, { video: "https://youtu.be/sansLangue1" }, { title: "Nouveau" });
+    await db.socialAccount.update({ where: { id: youtubeAccountId }, data: { videoLanguage: null } });
+    expect(vi.mocked(updateYouTubeVideo).mock.calls[0][2]).toMatchObject({ snippet: { title: "Nouveau", defaultAudioLanguage: "fr" } });
+  });
+
   it("vidéo hors Social Master, par lien : modifiée, journal au nom de la vidéo", async () => {
     vi.mocked(fetchYouTubeVideoDetails).mockResolvedValue(details({ id: "extVideo123" }));
     vi.mocked(updateYouTubeVideo).mockImplementation(async (_t, _p, body) => body);

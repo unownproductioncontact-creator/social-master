@@ -412,6 +412,7 @@ async function processTarget(postTargetId: string, idempotencyKey: string): Prom
       videoSizeBytes: media.sizeBytes,
       title,
       description: caption,
+      audioLanguage: target.socialAccount.videoLanguage,
       contentType: media.mimeType,
       privacyStatus: privacy,
       publishAt: plannedOnYouTube ?? undefined,

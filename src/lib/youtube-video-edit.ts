@@ -309,8 +309,15 @@ function sameInstant(a: string | undefined, b: Date | undefined): boolean {
  * Corps de videos.update : la vidéo actuelle + les seuls champs demandés. Une partie n'est envoyée que si
  * l'un de ses champs change vraiment ; elle porte alors TOUTES ses propriétés modifiables (sinon YouTube
  * les effacerait). `patch` doit avoir été normalisé et validé.
+ *
+ * `channelLanguage` : langue réglée sur la chaîne, pour une vidéo qui n'en a pas. Sans elle, YouTube
+ * écrirait « en-US » (doc videos.update, lue le 29/12/2026).
  */
-export function planVideoUpdate(current: YouTubeVideoDetails, patch: YouTubeVideoPatch): VideoUpdatePlan {
+export function planVideoUpdate(
+  current: YouTubeVideoDetails,
+  patch: YouTubeVideoPatch,
+  channelLanguage?: string | null
+): VideoUpdatePlan {
   const changes: VideoChange[] = [];
   const title = patch.title ?? current.title;
   const description = patch.description ?? current.description;
@@ -335,6 +342,7 @@ export function planVideoUpdate(current: YouTubeVideoDetails, patch: YouTubeVide
   const body: Record<string, unknown> = { id: current.id };
   const parts: Array<"snippet" | "status"> = [];
   if (snippetChanged) {
+    const audioLanguage = current.defaultAudioLanguage ?? channelLanguage;
     parts.push("snippet");
     body.snippet = {
       title,
@@ -342,7 +350,7 @@ export function planVideoUpdate(current: YouTubeVideoDetails, patch: YouTubeVide
       ...(tags.length > 0 ? { tags } : {}),
       categoryId: current.categoryId,
       ...(current.defaultLanguage ? { defaultLanguage: current.defaultLanguage } : {}),
-      ...(current.defaultAudioLanguage ? { defaultAudioLanguage: current.defaultAudioLanguage } : {}),
+      ...(audioLanguage ? { defaultAudioLanguage: audioLanguage } : {}),
     };
   }
   if (statusChanged) {

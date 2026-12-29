@@ -146,6 +146,14 @@ export function cleanAccountLabel(raw: string | null | undefined): string | null
   return label || null;
 }
 
+/** Langues proposées pour les vidéos d'une chaîne YouTube (§47). */
+export const VIDEO_LANGUAGES: Record<string, string> = { fr: "Français", en: "Anglais" };
+
+/** Langue choisie dans Connexions ; toute autre valeur = pas indiquée (YouTube devine). */
+export function cleanVideoLanguage(raw: string | null | undefined): string | null {
+  return raw && Object.hasOwn(VIDEO_LANGUAGES, raw) ? raw : null;
+}
+
 export type AccountChoices = Partial<Record<AccountPlatform, Array<{ id: string; name: string }>>>;
 
 /** Comptes proposés dans le composer, par réseau, le principal d'abord (nom complet : « Clips (@pseudo) »). */

@@ -135,6 +135,7 @@ beforeAll(async () => {
         platform: "YOUTUBE",
         platformAccountId: `UC_native_${user.id}`,
         username: "Chaîne",
+        videoLanguage: "fr",
         accessTokenEnc: "x",
         refreshTokenEnc: "refresh",
         grantedScopes: ["https://www.googleapis.com/auth/youtube.upload"],
@@ -220,6 +221,7 @@ describe("envoi anticipé (worker)", () => {
     const params = vi.mocked(publishYouTubeShort).mock.calls[0][0];
     expect(params.publishAt?.getTime()).toBe(T.getTime());
     expect(params.privacyStatus).toBe("public");
+    expect(params.audioLanguage).toBe("fr"); // langue réglée sur la chaîne (§47)
     const target = await db.postTarget.findUniqueOrThrow({ where: { id: youtubeId } });
     expect(target.status).toBe("PLATFORM_SCHEDULED");
     expect(target.platformPostId).toBe("yt_native_1");

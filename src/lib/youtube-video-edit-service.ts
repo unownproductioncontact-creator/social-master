@@ -31,6 +31,7 @@ type YouTubeAccount = {
   id: string;
   platformAccountId: string;
   username: string;
+  videoLanguage: string | null;
   grantedScopes: string[];
   accessTokenEnc: string;
   refreshTokenEnc: string | null;
@@ -246,7 +247,7 @@ export async function updateYouTubeVideoForUser(userId: string, ref: VideoRef, i
     };
   }
 
-  const plan = planVideoUpdate(current, patch);
+  const plan = planVideoUpdate(current, patch, account.videoLanguage);
   if (plan.parts.length === 0) {
     return { ...base, video: current, changes: [], notes: ["Rien n'a changé : la vidéo a déjà ces valeurs."], editScope: scope };
   }

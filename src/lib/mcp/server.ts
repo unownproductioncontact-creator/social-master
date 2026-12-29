@@ -276,7 +276,7 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
       const [accounts, upcoming, scheduled72h, published30d, failedCount, failures, late, tiktokToFinalize, drafts] = await db.$transaction([
         db.socialAccount.findMany({
           where: { userId },
-          select: { id: true, platform: true, username: true, label: true, isPrincipal: true, createdAt: true, status: true, tokenExpiresAt: true },
+          select: { id: true, platform: true, username: true, label: true, isPrincipal: true, videoLanguage: true, createdAt: true, status: true, tokenExpiresAt: true },
         }),
         db.post.findMany({
           where: { userId, status: "SCHEDULED", scheduledAt: { gte: now } },
@@ -355,6 +355,7 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
             username: a.username,
             principal: accountsOf(accounts, a.platform)[0]?.id === a.id,
             status: a.status,
+            video_language: a.platform === "YOUTUBE" ? a.videoLanguage : undefined,
             token_expires_at: a.platform === "INSTAGRAM" ? fmt(a.tokenExpiresAt) : undefined,
           })),
         counts: {
@@ -936,6 +937,7 @@ export async function buildMcpServer(userId: string): Promise<McpServer> {
         tags: v.tags,
         tags_length: tagsLength(v.tags),
         category_id: v.categoryId,
+        audio_language: v.defaultAudioLanguage ?? null,
         made_for_kids: v.madeForKids,
         upload_status: v.uploadStatus,
         can_edit: result.editScope !== "missing",

@@ -189,6 +189,7 @@ describe("Publication d'un Short (resumable)", () => {
       videoSizeBytes: 1000,
       title: "Mon Short",
       description: "desc\n\n#a #b",
+      audioLanguage: "fr",
       contentType: "video/mp4",
     });
 
@@ -208,6 +209,7 @@ describe("Publication d'un Short (resumable)", () => {
     expect(initBody.snippet.title).toBe("Mon Short");
     // La description reprend EXACTEMENT le `caption` composé par le worker (légende + hashtags).
     expect(initBody.snippet.description).toBe("desc\n\n#a #b");
+    expect(initBody.snippet.defaultAudioLanguage).toBe("fr");
     expect(initBody.status.privacyStatus).toBe("public");
     expect(initBody.status.selfDeclaredMadeForKids).toBe(false);
 
@@ -250,6 +252,23 @@ describe("Publication d'un Short (resumable)", () => {
     // Aucun PUT direct depuis Render, aucune lecture R2 côté Render.
     expect(calls.some((c) => c.method === "PUT")).toBe(false);
     expect(vi.mocked(getObjectStream)).not.toHaveBeenCalled();
+  });
+
+  it("langue non réglée sur la chaîne : rien n'est déclaré, plutôt qu'une langue fausse (§47)", async () => {
+    mockFetch((_url, init) =>
+      init?.method === "POST"
+        ? res({}, { headers: { location: "https://www.googleapis.com/upload/x?upload_id=1" } })
+        : res({ id: "vid_1" })
+    );
+    await publishYouTubeShort({
+      accessToken: "at",
+      storageKey: "k",
+      videoSizeBytes: 10,
+      title: "t",
+      description: "d",
+      audioLanguage: null,
+    });
+    expect(JSON.parse(calls.find((c) => c.method === "POST")!.body!).snippet).toEqual({ title: "t", description: "d" });
   });
 
   it("Worker : un refus YouTube garde le format d'erreur de l'envoi direct", async () => {

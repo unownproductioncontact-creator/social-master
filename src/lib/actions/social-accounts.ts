@@ -5,7 +5,7 @@ import { verifySession } from "@/lib/dal";
 import { db } from "@/lib/db";
 import { disconnectAccountForUser } from "@/lib/social-account-disconnect";
 import { checkSocialAccountHealth, type HealthResult } from "@/lib/social-account-health";
-import { cleanAccountLabel } from "@/lib/social-accounts";
+import { cleanAccountLabel, cleanVideoLanguage } from "@/lib/social-accounts";
 import { mergeReplacedTikTokAccount } from "@/lib/social-account-merge";
 
 /** « Vérifier » : renvoie le résultat, affiché tout de suite par le bouton. */
@@ -68,6 +68,18 @@ export async function renameSocialAccount(accountId: string, formData: FormData)
   });
   revalidatePath("/connections");
   revalidatePath("/composer");
+}
+
+/** Langue des vidéos d'une chaîne YouTube, déclarée à chaque envoi (CLAUDE.md §47). */
+export async function setVideoLanguage(accountId: string, language: string): Promise<{ error?: string }> {
+  const session = await verifySession();
+  const { count } = await db.socialAccount.updateMany({
+    where: { id: accountId, userId: session.userId, platform: "YOUTUBE" },
+    data: { videoLanguage: cleanVideoLanguage(language) },
+  });
+  if (count === 0) return { error: "Chaîne YouTube introuvable." };
+  revalidatePath("/connections");
+  return {};
 }
 
 /** Fusionne un compte TikTok déconnecté avec la connexion du même nom qui l'a remplacé (CLAUDE.md §45). */

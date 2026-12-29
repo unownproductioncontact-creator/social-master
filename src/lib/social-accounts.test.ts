@@ -9,6 +9,7 @@ import {
   matchAccountRef,
   resolveAccount,
   cleanAccountLabel,
+  cleanVideoLanguage,
   accountChoicesFrom,
   tiktokReplacementOf,
 } from "@/lib/social-accounts";
@@ -56,6 +57,11 @@ describe("noms affichés", () => {
     expect(cleanAccountLabel("  Mes   clips ")).toBe("Mes clips");
     expect(cleanAccountLabel("   ")).toBeNull();
     expect(cleanAccountLabel("x".repeat(60))).toHaveLength(40);
+  });
+
+  it("langue des vidéos : seules les langues proposées passent, le reste = non indiquée", () => {
+    expect(["fr", "en"].map(cleanVideoLanguage)).toEqual(["fr", "en"]);
+    expect(["none", "", "français", "toString", null].map(cleanVideoLanguage)).toEqual([null, null, null, null, null]);
   });
 });
 

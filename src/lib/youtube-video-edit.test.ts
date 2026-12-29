@@ -178,6 +178,15 @@ describe("corps envoyé à videos.update (lecture-modification-écriture)", () =
     expect(plan.changes).toEqual([{ field: "title", before: "Ils crachent sur 1 600 €", after: "Nouveau titre" }]);
   });
 
+  it("vidéo sans langue : celle de la chaîne est envoyée (sinon YouTube écrirait « en-US ») ; une langue déjà posée est gardée", () => {
+    const sent = (audio: string | undefined, channel?: string | null) =>
+      (planVideoUpdate(video({ defaultAudioLanguage: audio }), { title: "Nouveau" }, channel).body.snippet as Record<string, unknown>)
+        .defaultAudioLanguage;
+    expect(sent(undefined, "fr")).toBe("fr");
+    expect(sent("en", "fr")).toBe("en");
+    expect(sent(undefined, null)).toBeUndefined();
+  });
+
   it("mêmes valeurs → rien à envoyer", () => {
     const plan = planVideoUpdate(video(), { title: "Ils crachent sur 1 600 €", privacy: "public" });
     expect(plan.parts).toEqual([]);

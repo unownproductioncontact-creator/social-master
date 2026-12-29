@@ -176,6 +176,8 @@ export type PublishYouTubeShortParams = {
   videoSizeBytes: number;
   title: string; // ≤ 100 (tronqué défensivement ci-dessous)
   description: string; // légende + hashtags déjà composés par le worker ; ≤ 5000 (tronqué défensivement)
+  /** Langue parlée (« fr », « en ») réglée sur la chaîne ; absente = YouTube la devine, parfois mal (§47). */
+  audioLanguage?: string | null;
   contentType?: string; // MIME réel du média (défaut video/*)
   privacyStatus?: YouTubePrivacyStatus; // défaut public ; non répertorié/privé pour un essai (§37)
   /** Programmation native (§38) : vidéo privée que YouTube rend publique à cette date. */
@@ -215,6 +217,7 @@ async function initResumableUpload(params: PublishYouTubeShortParams): Promise<s
         // Troncatures DÉFENSIVES : le composer borne déjà côté UI, mais l'API rejette au-delà (400).
         title: params.title.slice(0, YOUTUBE_TITLE_MAX_LENGTH),
         description: params.description.slice(0, YOUTUBE_DESCRIPTION_MAX),
+        ...(params.audioLanguage ? { defaultAudioLanguage: params.audioLanguage } : {}),
       },
       status: {
         // Publication directe à l'heure H (pg-boss), comme IG/TikTok — pas de status.publishAt natif

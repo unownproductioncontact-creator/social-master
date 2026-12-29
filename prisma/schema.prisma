@@ -129,6 +129,9 @@ model SocialAccount {
   // marqué `isPrincipal`, sinon le plus ancien.
   label             String?
   isPrincipal       Boolean             @default(false)
+  // Langue parlée dans les vidéos de cette chaîne (« fr », « en »), déclarée à YouTube à l'envoi
+  // (CLAUDE.md §47). null = pas indiquée : YouTube la devine. Sert à YouTube seulement.
+  videoLanguage     String?
   avatarUrl         String?
   accountType       SocialAccountType?
   accessTokenEnc    String

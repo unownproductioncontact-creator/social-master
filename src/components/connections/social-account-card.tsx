@@ -6,6 +6,7 @@ import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { PlatformChip } from "@/components/ui/platform-chip";
 import { Input } from "@/components/ui/input";
 import { VerifyAccountButton } from "@/components/connections/verify-account-button";
+import { VideoLanguageSelect } from "@/components/connections/video-language-select";
 import { disconnectSocialAccount, mergeSocialAccount, renameSocialAccount, setPrincipalAccount } from "@/lib/actions/social-accounts";
 import { accountFullName } from "@/lib/social-accounts";
 import type { SocialAccountStatus } from "@/generated/prisma/enums";
@@ -26,6 +27,8 @@ type ConnectedAccount = {
   accountType: string | null;
   /** Nom donné par l'utilisateur (« Principal », « Clips »…, §44). */
   label?: string | null;
+  /** Langue parlée dans les vidéos de la chaîne YouTube (§47). */
+  videoLanguage?: string | null;
 };
 
 export function SocialAccountCard({
@@ -157,6 +160,7 @@ export function SocialAccountCard({
               </Button>
             </form>
           )}
+          {platformKey === "YOUTUBE" && <VideoLanguageSelect accountId={account.id} language={account.videoLanguage ?? null} />}
           {replaced && (
             <div className="space-y-2 rounded-lg border border-border p-3">
               <p className="text-[12.5px]">

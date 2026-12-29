@@ -112,9 +112,10 @@ scripts/               démarrage, tests, sauvegarde, restauration, changement d
 - L'`open_id` dépend des clés de l'app : changer de clés crée un « nouveau » compte, à fusionner (`social-account-merge.ts`).
 - Revue TikTok : icône du site, favicon et icône du portail identiques ; page d'accueil publique et présentable.
 
-**YouTube** (§25, 37, 38, 39)
+**YouTube** (§25, 37, 38, 39, 47)
 - Une vidéo publique programmée au moins 15 min à l'avance part **tout de suite**, privée avec `publishAt` ; YouTube la publie. Reprogrammer ou annuler modifie ou supprime la vidéo déjà chez YouTube.
 - `videos.update` **remplace toute la partie envoyée** : relire la vidéo, changer un champ, renvoyer le tout. Demande le scope `youtube.force-ssl`.
+- Langue parlée : réglée par chaîne dans Connexions (`SocialAccount.videoLanguage`), déclarée à l'envoi. Non réglée = rien n'est déclaré, jamais une langue supposée (§47).
 - Les miniatures de Shorts par l'API sont acceptées mais pas affichées : coupées (`YOUTUBE_SHORTS_THUMBNAIL_API`).
 
 **Facebook** (§40)

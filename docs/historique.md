@@ -628,3 +628,11 @@ Troisième plateforme : **publication DIRECTE** (pas d'inbox), la plus simple de
 - **Comptes** : « à reconnecter » seulement sur un vrai refus du jeton ; réparation automatique, sauf si c'est la publication qui a été refusée. Compte principal explicite (`isPrincipal`).
 - **Alertes Telegram** : `TELEGRAM_CHAT_ID` ne sert qu'au premier utilisateur créé ; les autres enregistrent leur conversation dans Paramètres.
 - **Sessions** : `sessionVersion` dans le cookie ; « Déconnecter partout » dans Paramètres.
+
+## 47. Langue des vidéos YouTube (29/12/2026)
+
+- **Pourquoi** : l'envoi ne disait pas quelle langue est parlée, donc YouTube la devinait. Résultat sur une chaîne française : 43 Shorts classés « Anglais » ou « Arabe » entre le 08/11 et le 28/12/2026, dont 40 servis avec une fausse voix française par défaut. Corrigés à la main dans YouTube Studio.
+- **Réglage par chaîne** : `SocialAccount.videoLanguage` (`fr`, `en` ou null), menu « Langue des vidéos » sur chaque carte YouTube de Connexions. Avec le compte plutôt que dans le code : les chaînes n'ont pas toutes la même langue et peuvent changer de nom. Null = rien n'est déclaré (comportement d'avant), jamais une langue supposée.
+- **Envoi** : `snippet.defaultAudioLanguage` dans `videos.insert`. `defaultLanguage` (langue du titre et de la description) n'est pas envoyé : il sert aux titres traduits, pas au doublage.
+- **Modification** (§39) : la doc de `videos.update` (lue le 29/12/2026) dit qu'un `defaultAudioLanguage` absent repasse à « en-US ». Une vidéo sans langue reçoit donc celle de la chaîne ; une langue déjà posée est gardée.
+- **Contrôle** : `get_youtube_video` renvoie `audio_language`, `get_overview` renvoie `video_language` pour chaque chaîne.
